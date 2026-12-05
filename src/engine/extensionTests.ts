@@ -12,11 +12,17 @@ import type { BookmarkItem, SortRule, TestCaseResult } from '../types/bookmark';
 import { buildZipArchive } from '../utils/zipBuilder';
 import { detectDuplicates } from './duplicateDetector';
 import {
+  runInternalUrlResilienceCheck,
+  runScaleBenchmark,
+  runSyncBurstSimulation,
+} from './extensionSandbox';
+import {
   applySortPlanMoves,
   createBookmarkWithAutoSort,
   MockChromeExtensionRuntime,
   undoSortHistory,
 } from './mockChromeBookmarks';
+import { validateMv3ExtensionBundle } from './mv3Validator';
 import {
   buildSortPlan,
   findMatchingRule,
@@ -33,7 +39,7 @@ function assertCond(condition: boolean, message: string): void {
   }
 }
 
-interface TestDefinition {
+export interface TestDefinition {
   id: string;
   suite: string;
   name: string;
@@ -59,26 +65,50 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
     },
   },
   {
-    id: 'url-reject-invalid',
+    id: 'url-query-order-invariant',
     suite: 'Normalisasi URL',
-    name: 'Menolak protokol berbahaya (javascript:) dan string kosong',
+    name: 'Menyamakan urutan query parameter fungsional (?b=2&a=1 sama dengan ?a=1&b=2)',
     run: () => {
+      const a = parseAndNormalizeUrl('https://docs.example.com/search?b=2&a=1&utm_campaign=test');
+      const b = parseAndNormalizeUrl('https://docs.example.com/search?a=1&b=2');
+      assertCond(a.canonicalUrl === b.canonicalUrl, 'Urutan query harus kanonis');
+    },
+  },
+  {
+    id: 'url-reject-internal-and-dangerous',
+    suite: 'Normalisasi URL',
+    name: 'Menolak protokol internal & berbahaya (chrome://, brave://, javascript:, file://)',
+    run: () => {
+      assertCond(!parseAndNormalizeUrl('chrome://extensions').valid, 'chrome:// harus ditolak');
+      assertCond(!parseAndNormalizeUrl('brave://bookmarks').valid, 'brave:// harus ditolak');
       assertCond(!parseAndNormalizeUrl('javascript:alert(1)').valid, 'javascript: harus ditolak');
+      assertCond(!parseAndNormalizeUrl('file:///etc/hosts').valid, 'file:// harus ditolak');
       assertCond(!parseAndNormalizeUrl('   ').valid, 'String kosong harus ditolak');
+    },
+  },
+  {
+    id: 'url-malformed-encoding-safe',
+    suite: 'Normalisasi URL',
+    name: 'Menangani percent-encoding rusak tanpa melempar URIError',
+    run: () => {
+      const parsed = parseAndNormalizeUrl('https://example.com/docs/%E0%A4%A/guide');
+      assertCond(parsed.valid, 'URL dengan percent-encoding rusak tetap harus ditangani aman');
+      assertCond(parsed.hostname === 'example.com', 'Hostname harus tetap terekstrak');
     },
   },
   {
     id: 'url-cross-domain-path',
     suite: 'Normalisasi URL',
-    name: 'Menyamakan ekstensi .html dan trailing slash untuk komparasi lintas domain',
+    name: 'Menyamakan ekstensi .html/.php dan trailing slash untuk komparasi lintas domain',
     run: () => {
       const p1 = normalizePathForCrossDomain('/docs/hooks-effect.html');
       const p2 = normalizePathForCrossDomain('/docs/hooks-effect/');
-      assertCond(p1 === p2, `Path harus identik: ${p1} vs ${p2}`);
+      const p3 = normalizePathForCrossDomain('/docs/hooks-effect/index');
+      assertCond(p1 === p2 && p2 === p3, `Path harus identik: ${p1}, ${p2}, ${p3}`);
     },
   },
 
-  // Suite 2: Mesin Aturan (Domain, Path, Tag, Kategori)
+  // Suite 2: Mesin Aturan Sortir
   {
     id: 'rule-domain-wildcard',
     suite: 'Mesin Aturan Sortir',
@@ -86,7 +116,10 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
     run: () => {
       assertCond(matchesDomainPattern('docs.github.com', '*.github.com'), 'Subdomain harus cocok');
       assertCond(matchesDomainPattern('github.com', 'github.com, gitlab.com'), 'Multi-domain cocok');
-      assertCond(!matchesDomainPattern('evilgithub.com', 'github.com'), 'Domain mirip palsu harus ditolak');
+      assertCond(
+        !matchesDomainPattern('evilgithub.com', 'github.com'),
+        'Domain mirip palsu harus ditolak',
+      );
     },
   },
   {
@@ -97,7 +130,10 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       assertCond(matchesPathPattern('/docs/api/auth', '/docs/', 'prefix'), 'Prefix gagal');
       assertCond(matchesPathPattern('/org/repo/pull/42', '/*/pull/*', 'glob'), 'Glob gagal');
       assertCond(matchesPathPattern('/pricing', '/pricing', 'exact'), 'Exact gagal');
-      assertCond(!matchesPathPattern('/pricing/pro', '/pricing', 'exact'), 'Exact tidak boleh cocok subpath');
+      assertCond(
+        !matchesPathPattern('/pricing/pro', '/pricing', 'exact'),
+        'Exact tidak boleh cocok subpath',
+      );
     },
   },
   {
@@ -152,13 +188,31 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
     },
   },
   {
-    id: 'rule-disabled-skipped',
+    id: 'rule-disabled-and-empty-guard',
     suite: 'Mesin Aturan Sortir',
-    name: 'Mengabaikan aturan yang dinonaktifkan',
+    name: 'Mengabaikan aturan nonaktif dan aturan kosong tanpa kondisi pencocokan',
     run: () => {
       const disabledRules: SortRule[] = SEED_RULES.map((r) => ({ ...r, enabled: false }));
-      const matched = findMatchingRule(SEED_BOOKMARKS[0], disabledRules);
-      assertCond(matched === null, 'Aturan nonaktif tidak boleh mencocokkan bookmark');
+      assertCond(findMatchingRule(SEED_BOOKMARKS[0], disabledRules) === null, 'Nonaktif bocor');
+      const emptyConditionRule: SortRule = {
+        id: 'empty',
+        name: 'Kosong',
+        enabled: true,
+        priority: 1,
+        domainPattern: '',
+        pathPattern: '',
+        pathMatchType: 'contains',
+        titleKeyword: '',
+        matchTags: [],
+        matchCategory: '',
+        targetFolderPath: 'Lainnya',
+        assignTags: [],
+        assignCategory: '',
+      };
+      assertCond(
+        findMatchingRule(SEED_BOOKMARKS[0], [emptyConditionRule]) === null,
+        'Aturan tanpa kondisi tidak boleh menangkap semua bookmark',
+      );
     },
   },
 
@@ -189,7 +243,10 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
         domainAliases: SEED_DOMAIN_ALIASES,
       });
       const aliasGroups = groups.filter((g) => g.reason === 'domain_alias_path');
-      assertCond(aliasGroups.length >= 3, `Harus menemukan minimal 3 grup migrasi domain, dapat ${aliasGroups.length}`);
+      assertCond(
+        aliasGroups.length >= 3,
+        `Harus menemukan minimal 3 grup migrasi domain, dapat ${aliasGroups.length}`,
+      );
     },
   },
   {
@@ -207,6 +264,25 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       assertCond(
         crossGroup!.sharedKey.includes('zero-telemetry-extension-guide'),
         'Path duplikat tidak sesuai',
+      );
+    },
+  },
+  {
+    id: 'dup-prefer-migrated-domain',
+    suite: 'Deteksi Duplikat',
+    name: 'Merekomendasikan pertahankan URL pada domain baru hasil migrasi (x.com atas twitter.com)',
+    run: () => {
+      const groups = detectDuplicates(SEED_BOOKMARKS, {
+        stripTrackingParams: true,
+        minPathSegmentsForCrossDomain: 2,
+        domainAliases: SEED_DOMAIN_ALIASES,
+      });
+      const xGroup = groups.find((g) => g.sharedKey.includes('x.com/brave/status'));
+      assertCond(Boolean(xGroup), 'Grup x.com/twitter.com harus ditemukan');
+      const recommended = xGroup!.items.find((i) => i.id === xGroup!.recommendedKeepId);
+      assertCond(
+        Boolean(recommended?.url.includes('x.com')),
+        'Rekomendasi keep harus memilih domain baru x.com',
       );
     },
   },
@@ -230,10 +306,10 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
     },
   },
 
-  // Suite 4: Simulasi Chrome/Brave API (Manual Confirm, Auto-Sort, Undo)
+  // Suite 4: Simulasi API Chrome & Brave
   {
     id: 'chrome-manual-dryrun-undo',
-    suite: 'Simulasi API Chrome/Brave',
+    suite: 'Simulasi API Chrome & Brave',
     name: 'Pratinjau sortir manual, eksekusi selektif, dan urungkan (Undo) ke folder semula',
     run: () => {
       const initialState = { folders: SEED_FOLDERS, bookmarks: SEED_BOOKMARKS };
@@ -261,7 +337,7 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
   },
   {
     id: 'chrome-autosort-oncreated',
-    suite: 'Simulasi API Chrome/Brave',
+    suite: 'Simulasi API Chrome & Brave',
     name: 'Listener chrome.bookmarks.onCreated otomatis memindahkan bookmark saat mode otomatis aktif',
     run: async () => {
       const runtime = new MockChromeExtensionRuntime({
@@ -286,7 +362,6 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
         tags: [],
         category: '',
       });
-      // Wait microtask queue for async listener
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       const updated = runtime.state.bookmarks.find((b) => b.id === created.id)!;
@@ -298,7 +373,7 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
   },
   {
     id: 'chrome-manual-mode-keeps-inbox',
-    suite: 'Simulasi API Chrome/Brave',
+    suite: 'Simulasi API Chrome & Brave',
     name: 'Saat mode otomatis mati, bookmark baru tetap berada di Inbox menunggu sortir manual',
     run: () => {
       const outcome = createBookmarkWithAutoSort(
@@ -317,8 +392,139 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       assertCond(outcome.created.folderId === 'folder-inbox', 'Harus tetap di Inbox Bookmark');
     },
   },
+  {
+    id: 'chrome-brave-sync-burst',
+    suite: 'Simulasi API Chrome & Brave',
+    name: 'Simulasi 25 event onCreated paralel (Chrome/Brave Sync) menghasilkan 0 folder duplikat',
+    run: async () => {
+      const report = await runSyncBurstSimulation(25, SEED_RULES);
+      assertCond(report.passed, 'Simulasi Sync Burst harus lulus penuh');
+      assertCond(
+        report.duplicateFolderNamesDetected === 0,
+        `Ditemukan ${report.duplicateFolderNamesDetected} folder duplikat`,
+      );
+    },
+  },
+  {
+    id: 'chrome-brave-internal-urls-resilience',
+    suite: 'Simulasi API Chrome & Brave',
+    name: 'Ketahanan terhadap 8 URL internal/khusus (chrome://, brave://, javascript:, file://)',
+    run: () => {
+      const checks = runInternalUrlResilienceCheck(SEED_RULES);
+      const failed = checks.filter((c) => !c.safelyIgnored);
+      assertCond(
+        failed.length === 0,
+        `Gagal menangani URL khusus: ${failed.map((f) => f.url).join(', ')}`,
+      );
+    },
+  },
 
-  // Suite 5: Ekspor / Impor & Keamanan Privasi
+  // Suite 5: Validasi Bundel MV3 & CSP
+  {
+    id: 'mv3-bundle-integrity',
+    suite: 'Validasi Bundel MV3 & CSP',
+    name: 'Validasi menyeluruh bundel MV3 (manifest, referensi import ES module, CSP, zero-network)',
+    run: () => {
+      const files = buildExtensionPackageFiles({
+        rules: SEED_RULES,
+        categories: SEED_CATEGORIES,
+        tags: SEED_TAGS,
+        domainAliases: SEED_DOMAIN_ALIASES,
+        settings: SEED_SETTINGS,
+      });
+      const report = validateMv3ExtensionBundle(files);
+      const failed = report.checks.filter((c) => !c.passed);
+      assertCond(
+        report.valid && failed.length === 0,
+        `Validasi MV3 gagal: ${failed.map((f) => f.label).join(', ')}`,
+      );
+    },
+  },
+  {
+    id: 'mv3-csp-catches-inline-script',
+    suite: 'Validasi Bundel MV3 & CSP',
+    name: 'Linter CSP MV3 menolak popup.html yang mengandung inline <script> atau onclick',
+    run: () => {
+      const files = buildExtensionPackageFiles({
+        rules: SEED_RULES,
+        categories: SEED_CATEGORIES,
+        tags: SEED_TAGS,
+        domainAliases: SEED_DOMAIN_ALIASES,
+        settings: SEED_SETTINGS,
+      }).map((f) =>
+        f.name === 'popup.html'
+          ? { ...f, content: '<html><body><button onclick="x()">Hi</button><script>1</script></body></html>' }
+          : f,
+      );
+      const report = validateMv3ExtensionBundle(files);
+      const cspCheck = report.checks.find((c) => c.id === 'mv3-csp-html');
+      assertCond(cspCheck?.passed === false, 'Linter CSP harus mendeteksi inline script');
+    },
+  },
+  {
+    id: 'mv3-linter-catches-external-network',
+    suite: 'Validasi Bundel MV3 & CSP',
+    name: 'Audit statis mendeteksi pelanggaran privasi jika ada fetch("https://...") atau eval()',
+    run: () => {
+      const files = buildExtensionPackageFiles({
+        rules: SEED_RULES,
+        categories: SEED_CATEGORIES,
+        tags: SEED_TAGS,
+        domainAliases: SEED_DOMAIN_ALIASES,
+        settings: SEED_SETTINGS,
+      }).map((f) =>
+        f.name === 'background.js'
+          ? { ...f, content: `${String(f.content)}\nfetch('https://tracker.example/log');` }
+          : f,
+      );
+      const report = validateMv3ExtensionBundle(files);
+      const secCheck = report.checks.find((c) => c.id === 'static-zero-network-xss');
+      assertCond(secCheck?.passed === false, 'Audit statis harus menangkap panggilan jaringan eksternal');
+    },
+  },
+  {
+    id: 'security-manifest-privacy-audit',
+    suite: 'Validasi Bundel MV3 & CSP',
+    name: 'Audit Manifest V3 memastikan izin minimal dan zero-network CSP (tanpa pelacakan)',
+    run: () => {
+      const checks = auditExtensionManifest();
+      const failed = checks.filter((c) => !c.passed);
+      assertCond(
+        failed.length === 0,
+        `Audit privasi gagal: ${failed.map((f) => f.label).join(', ')}`,
+      );
+    },
+  },
+  {
+    id: 'package-zip-builder',
+    suite: 'Validasi Bundel MV3 & CSP',
+    name: 'Generator paket ekstensi menghasilkan arsip ZIP valid dengan signature PK\\x03\\x04 dan EOCD',
+    run: () => {
+      const files = buildExtensionPackageFiles({
+        rules: SEED_RULES,
+        categories: SEED_CATEGORIES,
+        tags: SEED_TAGS,
+        domainAliases: SEED_DOMAIN_ALIASES,
+        settings: SEED_SETTINGS,
+      });
+      const zip = buildZipArchive(files);
+      assertCond(zip.length > 1000, 'Ukuran ZIP terlalu kecil');
+      assertCond(
+        zip[0] === 0x50 && zip[1] === 0x4b && zip[2] === 0x03 && zip[3] === 0x04,
+        'Header lokal ZIP tidak valid',
+      );
+      const eocdPos = zip.length - 22;
+      assertCond(
+        zip[eocdPos] === 0x50 &&
+          zip[eocdPos + 1] === 0x4b &&
+          zip[eocdPos + 2] === 0x05 &&
+          zip[eocdPos + 3] === 0x06,
+        'End of Central Directory ZIP tidak valid',
+      );
+    },
+  },
+
+  // Suite 6: Ekspor, Impor & Keamanan Data
   {
     id: 'io-roundtrip-export-import',
     suite: 'Ekspor, Impor & Keamanan',
@@ -341,6 +547,24 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
     },
   },
   {
+    id: 'io-legacy-compat',
+    suite: 'Ekspor, Impor & Keamanan',
+    name: 'Kompatibel mundur mengimpor berkas cadangan format lama (marka-bookmark-extension)',
+    run: () => {
+      const legacyJson = JSON.stringify({
+        schemaVersion: 1,
+        app: 'marka-bookmark-extension',
+        rules: [SEED_RULES[0]],
+        categories: ['Pengembangan'],
+        tags: ['dokumentasi'],
+        domainAliases: [],
+        settings: SEED_SETTINGS,
+      });
+      const parsed = validateAndParseRulesImport(legacyJson);
+      assertCond(parsed.ok && parsed.payload?.rules.length === 1, 'Berkas lama harus tetap valid');
+    },
+  },
+  {
     id: 'io-reject-malformed-and-proto',
     suite: 'Ekspor, Impor & Keamanan',
     name: 'Menolak JSON rusak, skema tidak cocok, dan payload prototype pollution (__proto__)',
@@ -358,44 +582,32 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       );
     },
   },
+
+  // Suite 7: Uji Performa & Stres
   {
-    id: 'security-manifest-privacy-audit',
-    suite: 'Ekspor, Impor & Keamanan',
-    name: 'Audit Manifest V3 memastikan izin minimal dan zero-network CSP (tanpa pelacakan)',
+    id: 'perf-scale-1500-bookmarks',
+    suite: 'Uji Performa & Stres',
+    name: 'Evaluasi sortir & deteksi duplikat pada 1.500 bookmark selesai < 400 ms tanpa hang',
     run: () => {
-      const checks = auditExtensionManifest();
-      const failed = checks.filter((c) => !c.passed);
+      const bench = runScaleBenchmark(1500, SEED_RULES, SEED_DOMAIN_ALIASES);
+      assertCond(bench.sortMovesFound > 200, 'Harus menemukan ratusan pemindahan aturan');
+      assertCond(bench.duplicateGroupsFound >= 40, 'Harus menemukan grup duplikat sintetis');
       assertCond(
-        failed.length === 0,
-        `Audit privasi gagal: ${failed.map((f) => f.label).join(', ')}`,
-      );
-    },
-  },
-  {
-    id: 'package-zip-builder',
-    suite: 'Ekspor, Impor & Keamanan',
-    name: 'Generator paket ekstensi menghasilkan arsip ZIP valid dengan signature PK\\x03\\x04',
-    run: () => {
-      const files = buildExtensionPackageFiles({
-        rules: SEED_RULES,
-        categories: SEED_CATEGORIES,
-        tags: SEED_TAGS,
-        domainAliases: SEED_DOMAIN_ALIASES,
-        settings: SEED_SETTINGS,
-      });
-      const zip = buildZipArchive(files);
-      assertCond(zip.length > 500, 'Ukuran ZIP terlalu kecil');
-      assertCond(
-        zip[0] === 0x50 && zip[1] === 0x4b && zip[2] === 0x03 && zip[3] === 0x04,
-        'Header lokal ZIP tidak valid',
+        bench.withinBudget,
+        `Waktu eksekusi terlalu lambat: ${bench.totalMs} ms (batas 400 ms)`,
       );
     },
   },
 ];
 
-export async function runExtensionTestSuite(): Promise<TestCaseResult[]> {
+export async function runExtensionTestSuite(suiteFilter?: string): Promise<TestCaseResult[]> {
+  const targetDefs =
+    suiteFilter && suiteFilter !== 'all'
+      ? EXTENSION_TEST_DEFINITIONS.filter((d) => d.suite === suiteFilter)
+      : EXTENSION_TEST_DEFINITIONS;
+
   const results: TestCaseResult[] = [];
-  for (const def of EXTENSION_TEST_DEFINITIONS) {
+  for (const def of targetDefs) {
     const start = performance.now();
     try {
       await def.run();
