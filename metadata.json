@@ -1,0 +1,6 @@
+{
+  "name": "Marka — Pengelola Bookmark Otomatis Chrome & Brave",
+  "description": "Ekstensi Chrome & Brave bebas pelacakan untuk menyortir bookmark otomatis berdasarkan domain, path, tag, dan kategori, mendeteksi duplikat lintas domain, serta ekspor/impor aturan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
