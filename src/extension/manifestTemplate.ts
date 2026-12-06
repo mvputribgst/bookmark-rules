@@ -1,5 +1,10 @@
 import type { DomainAlias, ExtensionSettings, SortRule } from '../types/bookmark';
 import type { ZipFileEntry } from '../utils/zipBuilder';
+import {
+  createOptionsCss,
+  createOptionsHtml,
+  createOptionsJs,
+} from './optionsPageTemplate';
 
 export interface ManifestAuditCheck {
   id: string;
@@ -11,7 +16,7 @@ export interface ManifestAuditCheck {
 export const CHROME_BRAVE_MANIFEST = {
   manifest_version: 3,
   name: 'Bookmark Rules',
-  version: '1.0.0',
+  version: '1.1.0',
   minimum_chrome_version: '109',
   description:
     'Sortir bookmark otomatis berdasarkan domain, path, tag, dan kategori serta deteksi duplikat lintas domain. 100% lokal tanpa pelacakan.',
@@ -19,6 +24,10 @@ export const CHROME_BRAVE_MANIFEST = {
   action: {
     default_title: 'Bookmark Rules',
     default_popup: 'popup.html',
+  },
+  options_ui: {
+    page: 'options.html',
+    open_in_tab: true,
   },
   background: {
     service_worker: 'background.js',
@@ -60,7 +69,7 @@ export function auditExtensionManifest(
       id: 'mv3',
       label: 'Standar Manifest V3 (Chrome 109+ & Brave 1.48+)',
       passed: manifest.manifest_version === 3 && Boolean(manifest.minimum_chrome_version),
-      detail: `manifest_version: 3, minimum_chrome_version: ${String(manifest.minimum_chrome_version ?? '-')} dengan service worker ES module.`,
+      detail: `manifest_version: 3, minimum_chrome_version: ${String(manifest.minimum_chrome_version ?? '-')} dengan service worker ES module dan halaman Opsi penuh.`,
     },
     {
       id: 'minimal-perms',
@@ -152,15 +161,27 @@ export function matchRule(bookmark, rules) {
   const parsed = parseUrl(bookmark.url);
   if (!parsed) return null;
 
+  const bmTags = new Set(
+    Array.isArray(bookmark.tags) ? bookmark.tags.map((t) => String(t).toLowerCase()) : []
+  );
+  const bmCategory = typeof bookmark.category === 'string' ? bookmark.category.trim().toLowerCase() : '';
+
   const ordered = [...rules]
     .filter((r) => r && r.enabled)
     .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
 
   for (const rule of ordered) {
+    const ruleTags = Array.isArray(rule.matchTags)
+      ? rule.matchTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const ruleCategory = typeof rule.matchCategory === 'string' ? rule.matchCategory.trim().toLowerCase() : '';
+
     const hasCondition = Boolean(
       (rule.domainPattern && rule.domainPattern.trim()) ||
       (rule.pathPattern && rule.pathPattern.trim()) ||
-      (rule.titleKeyword && rule.titleKeyword.trim())
+      (rule.titleKeyword && rule.titleKeyword.trim()) ||
+      ruleTags.length > 0 ||
+      ruleCategory
     );
     if (!hasCondition) continue;
 
@@ -195,21 +216,34 @@ export function matchRule(bookmark, rules) {
       if (!kws.some((k) => title.includes(k))) continue;
     }
 
+    if (ruleTags.length > 0) {
+      if (!ruleTags.some((t) => bmTags.has(t))) continue;
+    }
+
+    if (ruleCategory && bmCategory !== ruleCategory) {
+      continue;
+    }
+
     return rule;
   }
   return null;
 }
 
-export function findDuplicateGroups(bookmarks, aliases = [], minPathSegments = 2) {
+export function findDuplicateGroups(
+  bookmarks,
+  aliases = [],
+  minPathSegments = 2,
+  stripTracking = true
+) {
   const groups = [];
   const used = new Set();
   const parsedMap = new Map();
   for (const bm of bookmarks) {
-    const p = parseUrl(bm.url, true);
+    const p = parseUrl(bm.url, stripTracking);
     if (p) parsedMap.set(bm.id, p);
   }
 
-  // Exact canonical duplicates
+  // Pass 1: Exact canonical duplicates
   const exactMap = new Map();
   for (const bm of bookmarks) {
     const p = parsedMap.get(bm.id);
@@ -288,20 +322,30 @@ let folderQueue = Promise.resolve();
 
 async function getConfig() {
   try {
-    const data = await chrome.storage.local.get(['bookmark_rules_list', 'bookmark_rules_settings']);
+    const data = await chrome.storage.local.get([
+      'bookmark_rules_list',
+      'bookmark_rules_settings',
+      'bookmark_rules_metadata',
+    ]);
     return {
       rules: Array.isArray(data.bookmark_rules_list) ? data.bookmark_rules_list : [],
       settings: data.bookmark_rules_settings || { autoSortOnCreate: false, confirmBeforeManualSort: true },
+      metadata: data.bookmark_rules_metadata && typeof data.bookmark_rules_metadata === 'object'
+        ? data.bookmark_rules_metadata
+        : {},
     };
   } catch {
-    return { rules: [], settings: { autoSortOnCreate: false, confirmBeforeManualSort: true } };
+    return {
+      rules: [],
+      settings: { autoSortOnCreate: false, confirmBeforeManualSort: true },
+      metadata: {},
+    };
   }
 }
 
 async function resolveDefaultRootId() {
   const tree = await chrome.bookmarks.getTree();
   const rootChildren = tree[0]?.children || [];
-  // Works reliably across Chrome & Brave locales (Bookmarks Bar / Bookmarks / Other Bookmarks)
   const preferred = rootChildren.find((n) => n.id === '1') || rootChildren[0];
   return preferred ? preferred.id : '1';
 }
@@ -335,17 +379,31 @@ function ensureFolderByPathSerialized(folderPath) {
 chrome.bookmarks.onCreated.addListener(async (id, bookmark) => {
   try {
     if (!bookmark || !bookmark.url) return;
-    if (!/^https?:\\/\\//i.test(bookmark.url)) return; // Abaikan chrome://, brave://, javascript:, file://
+    if (!/^https?:\\/\\//i.test(bookmark.url)) return;
 
-    const { rules, settings } = await getConfig();
+    const { rules, settings, metadata } = await getConfig();
     if (!settings.autoSortOnCreate) return;
 
-    const matched = matchRule(bookmark, rules);
+    const meta = metadata[id] || { tags: [], category: '' };
+    const matched = matchRule({ ...bookmark, tags: meta.tags, category: meta.category }, rules);
     if (!matched || !matched.targetFolderPath) return;
 
     const targetFolderId = await ensureFolderByPathSerialized(matched.targetFolderPath);
     if (targetFolderId && bookmark.parentId !== targetFolderId) {
       await chrome.bookmarks.move(id, { parentId: targetFolderId });
+    }
+
+    const assignTags = Array.isArray(matched.assignTags) ? matched.assignTags : [];
+    const assignCategory = matched.assignCategory || '';
+    if (assignTags.length > 0 || assignCategory) {
+      const nextMeta = {
+        ...metadata,
+        [id]: {
+          tags: Array.from(new Set([...(meta.tags || []), ...assignTags])),
+          category: assignCategory || meta.category || '',
+        },
+      };
+      await chrome.storage.local.set({ bookmark_rules_metadata: nextMeta });
     }
   } catch (err) {
     console.warn('[Bookmark Rules] Gagal memindahkan bookmark baru secara aman:', err);
@@ -368,6 +426,10 @@ function createPopupHtml(): string {
         <h1>Bookmark Rules</h1>
         <span class="privacy-note">Lokal · Tanpa Pelacakan</span>
       </header>
+      <section class="summary-bar">
+        <span id="ruleCountSummary">Memuat aturan...</span>
+        <button type="button" id="openOptionsBtn" class="btn-link">Kelola Aturan →</button>
+      </section>
       <section class="controls">
         <label class="toggle-row">
           <input type="checkbox" id="autoSortToggle" />
@@ -377,10 +439,13 @@ function createPopupHtml(): string {
           <button type="button" id="previewBtn" class="btn-primary">Pratinjau &amp; Sortir</button>
           <button type="button" id="scanDupBtn" class="btn-secondary">Cek Duplikat</button>
         </div>
+        <button type="button" id="openManagerFullBtn" class="btn-outline-full">
+          Buka Pengaturan Aturan, Tag &amp; Impor/Ekspor
+        </button>
       </section>
       <section id="previewSection" class="panel" hidden>
         <h2 id="previewTitle">Pratinjau Perubahan</h2>
-        <ul id="previewList" class="list"></ul>
+        <div id="previewList" class="list"></div>
         <div class="actions">
           <button type="button" id="confirmApplyBtn" class="btn-primary">Terapkan Perubahan</button>
           <button type="button" id="cancelPreviewBtn" class="btn-secondary">Batal</button>
@@ -400,14 +465,23 @@ function createPopupCss(): string {
 .topbar { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; }
 .topbar h1 { margin: 0; font-size: 16px; font-weight: 700; }
 .privacy-note { font-size: 11px; color: #475569; }
+.summary-bar { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #475569; }
+.btn-link { background: none; border: none; padding: 0; color: #2563eb; font-size: 12px; font-weight: 600; cursor: pointer; }
+.btn-link:hover { text-decoration: underline; }
 .toggle-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-.actions { display: flex; gap: 8px; margin-top: 8px; }
-button { flex: 1; padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+.actions { display: flex; gap: 8px; margin-top: 10px; }
+button { padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+.actions button { flex: 1; }
 .btn-primary { background: #2563eb; color: #fff; }
+.btn-primary:hover { background: #1d4ed8; }
 .btn-secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+.btn-secondary:hover { background: #f1f5f9; }
+.btn-outline-full { width: 100%; margin-top: 8px; background: #ffffff; color: #1e293b; border-color: #cbd5e1; font-size: 12px; }
+.btn-outline-full:hover { background: #f1f5f9; }
 .panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
 .panel h2 { margin: 0 0 8px; font-size: 13px; }
-.list { margin: 0; padding-left: 16px; font-size: 12px; max-height: 180px; overflow-y: auto; }
+.list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; max-height: 180px; overflow-y: auto; }
+.preview-item { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
 .status { margin: 0; font-size: 12px; color: #334155; }
 `;
 }
@@ -415,6 +489,9 @@ button { flex: 1; padding: 8px 12px; border-radius: 6px; font-size: 13px; font-w
 function createPopupJs(): string {
   return `import { findDuplicateGroups, matchRule } from './rules-engine.js';
 
+const ruleCountSummary = document.getElementById('ruleCountSummary');
+const openOptionsBtn = document.getElementById('openOptionsBtn');
+const openManagerFullBtn = document.getElementById('openManagerFullBtn');
 const autoToggle = document.getElementById('autoSortToggle');
 const previewBtn = document.getElementById('previewBtn');
 const scanDupBtn = document.getElementById('scanDupBtn');
@@ -426,20 +503,39 @@ const statusMsg = document.getElementById('statusMsg');
 
 let pendingMoves = [];
 
+function openOptionsTab() {
+  chrome.runtime.openOptionsPage();
+}
+
+openOptionsBtn.addEventListener('click', openOptionsTab);
+openManagerFullBtn.addEventListener('click', openOptionsTab);
+
 async function init() {
   try {
-    const stored = await chrome.storage.local.get(['bookmark_rules_settings', 'bookmark_rules_list']);
-    const settings = stored.bookmark_rules_settings || { autoSortOnCreate: false };
-    autoToggle.checked = Boolean(settings.autoSortOnCreate);
-    if (!Array.isArray(stored.bookmark_rules_list)) {
+    const stored = await chrome.storage.local.get([
+      'bookmark_rules_settings',
+      'bookmark_rules_list',
+    ]);
+    let rules = stored.bookmark_rules_list;
+    let settings = stored.bookmark_rules_settings || { autoSortOnCreate: false };
+
+    if (!Array.isArray(rules)) {
       const res = await fetch(chrome.runtime.getURL('default-rules.json'));
       const defaults = await res.json();
+      rules = defaults.rules || [];
+      settings = defaults.settings || { autoSortOnCreate: false };
       await chrome.storage.local.set({
-        bookmark_rules_list: defaults.rules || [],
-        bookmark_rules_settings: defaults.settings || { autoSortOnCreate: false },
+        bookmark_rules_list: rules,
+        bookmark_rules_settings: settings,
         bookmark_rules_aliases: defaults.domainAliases || [],
+        bookmark_rules_categories: defaults.categories || [],
+        bookmark_rules_tags: defaults.tags || [],
       });
     }
+
+    autoToggle.checked = Boolean(settings.autoSortOnCreate);
+    const activeCount = rules.filter((r) => r.enabled).length;
+    ruleCountSummary.textContent = activeCount + ' aturan aktif (' + rules.length + ' total)';
   } catch {
     statusMsg.textContent = 'Gagal memuat konfigurasi lokal.';
   }
@@ -454,34 +550,54 @@ autoToggle.addEventListener('change', async () => {
     : 'Mode manual aktif. Sortir hanya berjalan setelah Anda konfirmasi.';
 });
 
-async function flattenBookmarks() {
+async function flattenBookmarks(metadata = {}) {
   const tree = await chrome.bookmarks.getTree();
   const out = [];
-  const walk = (nodes) => {
+  const walk = (nodes, folderPath) => {
     for (const n of nodes) {
-      if (n.url) out.push(n);
-      if (n.children) walk(n.children);
+      if (n.url) {
+        const meta = metadata[n.id] || { tags: [], category: '' };
+        out.push({ ...n, folderPath, tags: meta.tags || [], category: meta.category || '' });
+      }
+      if (n.children) {
+        const nextPath = n.title ? (folderPath ? folderPath + ' / ' + n.title : n.title) : folderPath;
+        walk(n.children, nextPath);
+      }
     }
   };
-  walk(tree);
+  walk(tree, '');
   return out;
 }
 
 previewBtn.addEventListener('click', async () => {
-  const stored = await chrome.storage.local.get(['bookmark_rules_list']);
+  const stored = await chrome.storage.local.get(['bookmark_rules_list', 'bookmark_rules_metadata']);
   const rules = stored.bookmark_rules_list || [];
-  const all = await flattenBookmarks();
+  const metadata = stored.bookmark_rules_metadata || {};
+  const all = await flattenBookmarks(metadata);
   pendingMoves = [];
   previewList.replaceChildren();
 
   for (const bm of all) {
     const matched = matchRule(bm, rules);
-    if (matched) {
-      pendingMoves.push({ bm, rule: matched });
-      const li = document.createElement('li');
-      li.textContent = (bm.title || bm.url) + ' -> ' + matched.targetFolderPath;
-      previewList.appendChild(li);
-    }
+    if (!matched || !matched.targetFolderPath) continue;
+    const normTarget = matched.targetFolderPath.split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
+    if (bm.folderPath.toLowerCase().endsWith(normTarget.toLowerCase())) continue;
+
+    const item = { bm, rule: matched, selected: true };
+    pendingMoves.push(item);
+
+    const label = document.createElement('label');
+    label.className = 'preview-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = true;
+    cb.addEventListener('change', () => {
+      item.selected = cb.checked;
+    });
+    const txt = document.createElement('span');
+    txt.textContent = (bm.title || bm.url) + ' → ' + normTarget;
+    label.append(cb, txt);
+    previewList.appendChild(label);
   }
 
   if (pendingMoves.length === 0) {
@@ -504,6 +620,7 @@ confirmApplyBtn.addEventListener('click', async () => {
   let moved = 0;
 
   for (const item of pendingMoves) {
+    if (!item.selected) continue;
     try {
       const parts = item.rule.targetFolderPath.split('/').map((s) => s.trim()).filter(Boolean);
       let parentId = barId;
@@ -527,12 +644,18 @@ confirmApplyBtn.addEventListener('click', async () => {
 });
 
 scanDupBtn.addEventListener('click', async () => {
-  const stored = await chrome.storage.local.get(['bookmark_rules_aliases']);
+  const stored = await chrome.storage.local.get(['bookmark_rules_aliases', 'bookmark_rules_settings']);
   const aliases = Array.isArray(stored.bookmark_rules_aliases) ? stored.bookmark_rules_aliases : [];
+  const settings = stored.bookmark_rules_settings || {};
   const all = await flattenBookmarks();
-  const dupGroups = findDuplicateGroups(all, aliases, 2);
+  const dupGroups = findDuplicateGroups(
+    all,
+    aliases,
+    settings.minPathSegmentsForCrossDomain || 2,
+    settings.stripTrackingParams !== false
+  );
   statusMsg.textContent = dupGroups.length
-    ? 'Ditemukan ' + dupGroups.length + ' grup duplikat (kanonis / lintas domain).'
+    ? 'Ditemukan ' + dupGroups.length + ' grup duplikat. Buka "Kelola Aturan" → tab Deteksi Duplikat untuk membersihkan.'
     : 'Tidak ditemukan bookmark duplikat.';
 });
 
@@ -557,18 +680,21 @@ function runCheck(name, fn) {
   console.log('OK:', name);
 }
 
-runCheck('manifest.json valid Manifest V3 dengan izin minimal', () => {
+runCheck('manifest.json valid Manifest V3 dengan options_ui & izin minimal', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.permissions, ['bookmarks', 'storage']);
+  assert.equal(manifest.options_ui?.page, 'options.html');
   assert.equal(manifest.host_permissions, undefined);
   assert.ok(manifest.content_security_policy.extension_pages.includes("connect-src 'none'"));
 });
 
-runCheck('popup.html mematuhi CSP Manifest V3 (tanpa inline script / onclick)', () => {
-  const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
-  assert.ok(!/<script(?![^>]*\\bsrc=)/i.test(html), 'Inline <script> dilarang di MV3');
-  assert.ok(!/\\son\\w+=/i.test(html), 'Inline event handler dilarang di MV3');
+runCheck('popup.html dan options.html mematuhi CSP Manifest V3 (tanpa inline script / onclick)', () => {
+  for (const page of ['popup.html', 'options.html']) {
+    const html = fs.readFileSync(path.join(root, page), 'utf8');
+    assert.ok(!/<script(?![^>]*\\bsrc=)/i.test(html), 'Inline <script> dilarang di ' + page);
+    assert.ok(!/\\son\\w+=/i.test(html), 'Inline event handler dilarang di ' + page);
+  }
 });
 
 runCheck('rules-engine.js menghapus parameter pelacak dan menolak URL internal', () => {
@@ -580,13 +706,15 @@ runCheck('rules-engine.js menghapus parameter pelacak dan menolak URL internal',
   assert.equal(parseUrl('javascript:alert(1)'), null);
 });
 
-runCheck('rules-engine.js mencocokkan aturan domain + path berdasarkan prioritas', () => {
+runCheck('rules-engine.js mencocokkan aturan domain, path, tag, dan kategori', () => {
   const rules = [
     { id: '1', enabled: true, priority: 1, domainPattern: 'github.com', pathPattern: '/pull', pathMatchType: 'contains', targetFolderPath: 'Dev / PR' },
-    { id: '2', enabled: true, priority: 2, domainPattern: 'github.com', pathPattern: '', pathMatchType: 'contains', targetFolderPath: 'Dev / Umum' },
+    { id: '2', enabled: true, priority: 2, matchTags: ['riset'], targetFolderPath: 'Riset' },
+    { id: '3', enabled: true, priority: 3, matchCategory: 'Keuangan', targetFolderPath: 'Keuangan' },
   ];
-  const matched = matchRule({ title: 'PR', url: 'https://github.com/org/repo/pull/12' }, rules);
-  assert.equal(matched?.targetFolderPath, 'Dev / PR');
+  assert.equal(matchRule({ title: 'PR', url: 'https://github.com/org/repo/pull/12' }, rules)?.targetFolderPath, 'Dev / PR');
+  assert.equal(matchRule({ title: 'Catatan', url: 'https://example.org/a', tags: ['riset'] }, rules)?.targetFolderPath, 'Riset');
+  assert.equal(matchRule({ title: 'Pajak', url: 'https://example.org/b', category: 'Keuangan' }, rules)?.targetFolderPath, 'Keuangan');
 });
 
 runCheck('rules-engine.js mendeteksi duplikat path lintas domain & migrasi domain', () => {
@@ -613,6 +741,10 @@ Ekstensi Manifest V3 yang berjalan 100% lokal tanpa pelacakan dan tanpa koneksi 
 3. Aktifkan **Developer mode** di pojok kanan atas.
 4. Klik **Load unpacked** lalu pilih folder hasil ekstrak ini.
 5. Sematkan ikon **Bookmark Rules** di toolbar browser.
+
+## Cara Mengatur Aturan, Tag, Duplikat, dan Impor/Ekspor di Ekstensi
+- Klik ikon **Bookmark Rules** di toolbar browser, lalu klik **Kelola Aturan →** atau tombol **Buka Pengaturan Aturan, Tag & Impor/Ekspor** (bisa juga lewat klik kanan ikon ekstensi → **Options / Opsi**).
+- Halaman pengaturan penuh (\`options.html\`) akan terbuka di tab baru dengan fitur lengkap: tambah/ubah/prioritaskan aturan sortir, beri tag & kategori lokal pada bookmark, pindai & hapus duplikat lintas domain, serta ekspor/impor aturan JSON.
 
 ## Menjalankan Pengujian Mandiri Sebelum Dipasang
 Pastikan Node.js 18+ terpasang, lalu jalankan di dalam folder hasil ekstrak:
@@ -652,6 +784,9 @@ export function buildExtensionPackageFiles(config: {
     { name: 'popup.html', content: createPopupHtml() },
     { name: 'popup.css', content: createPopupCss() },
     { name: 'popup.js', content: createPopupJs() },
+    { name: 'options.html', content: createOptionsHtml() },
+    { name: 'options.css', content: createOptionsCss() },
+    { name: 'options.js', content: createOptionsJs() },
     { name: 'default-rules.json', content: defaultRulesJson },
     { name: 'tests/extension-self-test.mjs', content: createSelfTestScriptMjs() },
     { name: 'README.md', content: createReadmeMd() },

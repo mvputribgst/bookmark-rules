@@ -30,6 +30,7 @@ interface TestingPackageViewProps {
   duplicateCount: number;
   onToggleAutoSort: (enabled: boolean) => void;
   onOpenSortPreview: () => void;
+  onNavigateRules: () => void;
   onNavigateDuplicates: () => void;
 }
 
@@ -45,6 +46,7 @@ export function TestingPackageView({
   duplicateCount,
   onToggleAutoSort,
   onOpenSortPreview,
+  onNavigateRules,
   onNavigateDuplicates,
 }: TestingPackageViewProps) {
   const [subTab, setSubTab] = useState<QaSubTab>('runner');
@@ -406,6 +408,11 @@ export function TestingPackageView({
                   Aktifkan <strong>Developer mode</strong> lalu klik <strong>Load unpacked</strong>{' '}
                   dan pilih folder hasil ekstrak.
                 </li>
+                <li>
+                  Klik ikon <strong>Bookmark Rules</strong> di toolbar lalu klik{' '}
+                  <strong>Buka Pengaturan Aturan, Tag &amp; Impor/Ekspor</strong> untuk mengelola
+                  aturan langsung di browser Anda.
+                </li>
               </ol>
             </div>
 
@@ -506,6 +513,14 @@ export function TestingPackageView({
                     Cek Duplikat
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={onNavigateRules}
+                  className="w-full px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+                >
+                  Buka Pengaturan Aturan, Tag &amp; Impor/Ekspor
+                </button>
               </div>
             </div>
           </section>

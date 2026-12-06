@@ -103,15 +103,18 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
         : `Ditemukan properti MV2 usang: ${foundDeprecated.join(', ')}`,
   });
 
-  // 3. Cross-reference check: service_worker & default_popup & ES module imports
+  // 3. Cross-reference check: service_worker, default_popup, options_ui.page & ES module imports
   const bgObj = (manifest?.background as Record<string, unknown> | undefined) ?? {};
   const actionObj = (manifest?.action as Record<string, unknown> | undefined) ?? {};
+  const optionsObj = (manifest?.options_ui as Record<string, unknown> | undefined) ?? {};
   const swPath = typeof bgObj.service_worker === 'string' ? bgObj.service_worker : '';
   const popupPath = typeof actionObj.default_popup === 'string' ? actionObj.default_popup : '';
+  const optionsPath = typeof optionsObj.page === 'string' ? optionsObj.page : '';
 
   const missingRefs: string[] = [];
   if (!swPath || !fileMap.has(swPath)) missingRefs.push(swPath || 'service_worker');
   if (!popupPath || !fileMap.has(popupPath)) missingRefs.push(popupPath || 'default_popup');
+  if (!optionsPath || !fileMap.has(optionsPath)) missingRefs.push(optionsPath || 'options_ui.page');
 
   // Verify relative ES imports in all .js files exist inside bundle
   for (const [name, content] of fileMap.entries()) {
@@ -125,27 +128,36 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
   checks.push({
     id: 'bundle-file-references',
     category: 'references',
-    label: 'Semua referensi berkas (service worker, popup, import ES module) tersedia',
+    label: 'Semua referensi berkas (service worker, popup, halaman opsi, import ES module) tersedia',
     passed: missingRefs.length === 0,
     detail:
       missingRefs.length === 0
-        ? `Service worker (${swPath}), popup (${popupPath}), dan seluruh import modul terverifikasi ada.`
+        ? `Service worker (${swPath}), popup (${popupPath}), halaman pengaturan (${optionsPath}), dan seluruh import modul terverifikasi ada.`
         : `Berkas tidak ditemukan: ${missingRefs.join(', ')}`,
   });
 
-  // 4. MV3 CSP Strict Check on popup.html (no inline scripts or inline on* handlers)
-  const popupHtml = fileMap.get(popupPath) ?? '';
-  const hasInlineScript = /<script(?![^>]*\bsrc=)[^>]*>/i.test(popupHtml);
-  const hasInlineEvent = /\son[a-z]+\s*=/i.test(popupHtml);
+  // 4. MV3 CSP Strict Check on popup.html & options.html (no inline scripts or inline on* handlers)
+  const htmlPages = [popupPath, optionsPath].filter(Boolean);
+  const cspViolations: string[] = [];
+  for (const page of htmlPages) {
+    const html = fileMap.get(page) ?? '';
+    if (!html) {
+      cspViolations.push(`${page} (hilang)`);
+      continue;
+    }
+    if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html) || /\son[a-z]+\s*=/i.test(html)) {
+      cspViolations.push(page);
+    }
+  }
   checks.push({
     id: 'mv3-csp-html',
     category: 'csp',
-    label: 'popup.html mematuhi MV3 CSP (tanpa inline script / event handler)',
-    passed: Boolean(popupHtml) && !hasInlineScript && !hasInlineEvent,
+    label: 'popup.html & options.html mematuhi MV3 CSP (tanpa inline script / event handler)',
+    passed: htmlPages.length === 2 && cspViolations.length === 0,
     detail:
-      !hasInlineScript && !hasInlineEvent
-        ? 'Seluruh skrip dimuat melalui file eksternal type="module" tanpa atribut on* inline.'
-        : 'Terdeteksi inline <script> atau atribut on* yang akan diblokir Chrome/Brave MV3.',
+      cspViolations.length === 0
+        ? 'Seluruh skrip pada popup.html dan options.html dimuat melalui file eksternal type="module" tanpa atribut on* inline.'
+        : `Terdeteksi pelanggaran MV3 CSP pada: ${cspViolations.join(', ')}`,
   });
 
   // 5. Static Security & Zero-Network Linter across all bundle files

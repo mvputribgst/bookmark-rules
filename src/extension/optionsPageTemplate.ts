@@ -1,0 +1,1534 @@
+/**
+ * Generates the full-page Chrome & Brave MV3 Options UI (options.html, options.css, options.js)
+ * included inside bookmark-rules-chrome-brave-mv3.zip.
+ *
+ * Strictly complies with Manifest V3 CSP:
+ * - Zero inline <script> tags
+ * - Zero inline event handlers (onclick=, etc.)
+ * - Zero innerHTML assignments (uses createElement + textContent exclusively)
+ * - Zero external network requests (connect-src 'none')
+ */
+
+export function createOptionsHtml(): string {
+  return `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bookmark Rules — Pengaturan Aturan &amp; Duplikat</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <header class="header">
+        <div class="header-inner">
+          <div class="brand-wrap">
+            <h1>Bookmark Rules</h1>
+            <span class="subtitle">Pengelola Aturan, Tag, Duplikat &amp; Cadangan Lokal</span>
+          </div>
+          <div class="header-actions">
+            <label class="toggle-chip">
+              <input type="checkbox" id="autoSortHeaderToggle" />
+              <span>Sortir Otomatis saat Tambah</span>
+            </label>
+            <button type="button" id="runPreviewBtn" class="btn btn-primary">
+              Pratinjau &amp; Sortir Sekarang
+            </button>
+          </div>
+        </div>
+        <nav class="tabs" role="tablist" aria-label="Menu pengaturan ekstensi">
+          <button type="button" class="tab active" data-tab="rules" role="tab" aria-selected="true">
+            Aturan Sortir
+          </button>
+          <button type="button" class="tab" data-tab="bookmarks" role="tab" aria-selected="false">
+            Bookmark, Tag &amp; Kategori
+          </button>
+          <button type="button" class="tab" data-tab="duplicates" role="tab" aria-selected="false">
+            Deteksi Duplikat
+          </button>
+          <button type="button" class="tab" data-tab="io" role="tab" aria-selected="false">
+            Impor &amp; Ekspor
+          </button>
+        </nav>
+      </header>
+
+      <main class="container">
+        <p id="globalNotice" class="notice" role="status" hidden></p>
+
+        <!-- TAB 1: RULES -->
+        <section id="panel-rules" class="tab-panel">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Daftar Aturan Sortir</h2>
+                <p class="muted">Dievaluasi berurutan dari prioritas #1. Aturan pertama yang cocok menentukan folder tujuan.</p>
+              </div>
+              <span id="rulesCountLabel" class="mono muted">0 aturan</span>
+            </div>
+            <div id="rulesList" class="divide-list"></div>
+          </div>
+
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2 id="ruleFormHeading">Tambah Aturan Baru</h2>
+                  <p class="muted">Kombinasikan domain, path, judul, tag, atau kategori kustom.</p>
+                </div>
+              </div>
+              <form id="ruleForm" class="form-body">
+                <input type="hidden" id="editRuleId" value="" />
+                <div class="field-row">
+                  <div class="field">
+                    <label for="ruleName">Nama Aturan</label>
+                    <input type="text" id="ruleName" placeholder="Contoh: GitHub Pull Request" required />
+                  </div>
+                  <div class="field">
+                    <label for="ruleTarget">Folder Tujuan (gunakan / untuk subfolder)</label>
+                    <input type="text" id="ruleTarget" placeholder="Pengembangan / Pull Request" required />
+                  </div>
+                </div>
+
+                <div class="field-row-3">
+                  <div class="field">
+                    <label for="ruleDomain">Domain (pisah koma)</label>
+                    <input type="text" id="ruleDomain" class="mono" placeholder="github.com, *.gitlab.com" />
+                  </div>
+                  <div class="field">
+                    <label for="rulePath">Pola Path</label>
+                    <input type="text" id="rulePath" class="mono" placeholder="/docs/ atau /*/pull/*" />
+                  </div>
+                  <div class="field">
+                    <label for="rulePathMode">Mode Path</label>
+                    <select id="rulePathMode">
+                      <option value="contains">Mengandung (contains)</option>
+                      <option value="prefix">Diawali (prefix)</option>
+                      <option value="glob">Wildcard (glob *)</option>
+                      <option value="exact">Persis (exact)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field-row-3">
+                  <div class="field">
+                    <label for="ruleTitleKw">Kata Kunci Judul</label>
+                    <input type="text" id="ruleTitleKw" placeholder="panduan, tutorial" />
+                  </div>
+                  <div class="field">
+                    <label for="ruleMatchTags">Cocokkan Tag (pisah koma)</label>
+                    <input type="text" id="ruleMatchTags" placeholder="riset, keamanan" />
+                  </div>
+                  <div class="field">
+                    <label for="ruleMatchCategory">Cocokkan Kategori</label>
+                    <select id="ruleMatchCategory">
+                      <option value="">Apa saja</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <div class="field">
+                    <label for="ruleAssignTags">Auto-Tambahkan Tag (Opsional)</label>
+                    <input type="text" id="ruleAssignTags" placeholder="dokumentasi" />
+                  </div>
+                  <div class="field">
+                    <label for="ruleAssignCategory">Auto-Tetapkan Kategori (Opsional)</label>
+                    <select id="ruleAssignCategory">
+                      <option value="">Biarkan seperti semula</option>
+                    </select>
+                  </div>
+                </div>
+
+                <p id="ruleFormError" class="error-box" role="alert" hidden></p>
+
+                <div class="form-actions">
+                  <button type="submit" id="saveRuleBtn" class="btn btn-primary">Simpan Aturan</button>
+                  <button type="button" id="cancelEditRuleBtn" class="btn btn-secondary" hidden>Batal Edit</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="stack">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Uji Pola URL Langsung</h2>
+                    <p class="muted">Periksa aturan mana yang akan menangkap URL sebelum diterapkan.</p>
+                  </div>
+                </div>
+                <div class="form-body">
+                  <div class="field">
+                    <label for="testerUrl">URL Uji</label>
+                    <input type="text" id="testerUrl" class="mono" value="https://github.com/org/repo/pull/42" />
+                  </div>
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="testerTitle">Judul Uji</label>
+                      <input type="text" id="testerTitle" value="Pull Request Baru" />
+                    </div>
+                    <div class="field">
+                      <label for="testerTag">Tag Uji</label>
+                      <input type="text" id="testerTag" placeholder="riset" />
+                    </div>
+                  </div>
+                  <div id="testerResult" class="info-box"></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h2>Kategori &amp; Tag Kustom</h2>
+                </div>
+                <div class="form-body">
+                  <p class="field-label">Kategori tersedia</p>
+                  <p id="categoriesText" class="muted"></p>
+                  <form id="addCategoryForm" class="inline-form">
+                    <input type="text" id="newCategoryInput" placeholder="Tambah kategori baru" />
+                    <button type="submit" class="btn btn-secondary">Tambah</button>
+                  </form>
+
+                  <p class="field-label spaced-top">Tag tersedia</p>
+                  <p id="tagsText" class="mono muted"></p>
+                  <form id="addTagForm" class="inline-form">
+                    <input type="text" id="newTagInput" class="mono" placeholder="nama-tag" />
+                    <button type="submit" class="btn btn-secondary">Tambah</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: BOOKMARKS, TAGS & CATEGORIES -->
+        <section id="panel-bookmarks" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Bookmark Browser &amp; Label Tag/Kategori</h2>
+                <p class="muted">Tambahkan tag atau kategori lokal ke bookmark Chrome/Brave Anda agar dapat disortir oleh aturan berbasis tag/kategori.</p>
+              </div>
+              <input type="search" id="bookmarkSearchInput" class="search-input" placeholder="Cari judul atau URL..." />
+            </div>
+            <div id="bookmarksList" class="divide-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: DUPLICATES -->
+        <section id="panel-duplicates" class="tab-panel" hidden>
+          <div class="grid-two-wide">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Pemindai Duplikat (URL Persis &amp; Lintas Domain)</h2>
+                  <p class="muted">Mendeteksi tautan ganda walaupun domainnya berubah tetapi path-nya sama.</p>
+                </div>
+                <button type="button" id="rescanDuplicatesBtn" class="btn btn-secondary">Pindai Ulang</button>
+              </div>
+              <div class="settings-strip">
+                <label class="inline-check">
+                  <input type="checkbox" id="stripTrackingToggle" />
+                  <span>Abaikan parameter pelacak (utm_*, fbclid, ref)</span>
+                </label>
+                <label class="inline-check">
+                  <span>Segmen path min. lintas domain:</span>
+                  <select id="minSegmentsSelect" class="compact-select">
+                    <option value="1">1 segmen</option>
+                    <option value="2">2 segmen</option>
+                    <option value="3">3 segmen</option>
+                  </select>
+                </label>
+              </div>
+              <div id="duplicatesList" class="divide-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Alias Migrasi Domain</h2>
+                  <p class="muted">Pasangkan domain lama dan baru (contoh: twitter.com → x.com).</p>
+                </div>
+              </div>
+              <div id="aliasesList" class="divide-list"></div>
+              <form id="addAliasForm" class="form-body border-top">
+                <div class="field">
+                  <label for="aliasFromInput">Domain Lama</label>
+                  <input type="text" id="aliasFromInput" class="mono" placeholder="twitter.com" required />
+                </div>
+                <div class="field">
+                  <label for="aliasToInput">Domain Baru</label>
+                  <input type="text" id="aliasToInput" class="mono" placeholder="x.com" required />
+                </div>
+                <div class="field">
+                  <label for="aliasNoteInput">Catatan (Opsional)</label>
+                  <input type="text" id="aliasNoteInput" placeholder="Migrasi domain" />
+                </div>
+                <button type="submit" class="btn btn-secondary">Tambah Alias Domain</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: IMPORT / EXPORT -->
+        <section id="panel-io" class="tab-panel" hidden>
+          <div class="grid-two">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Ekspor Aturan ke JSON</h2>
+                  <p class="muted">Simpan seluruh aturan, kategori, tag, alias domain, dan pengaturan lokal.</p>
+                </div>
+                <button type="button" id="downloadJsonBtn" class="btn btn-primary">Unduh JSON</button>
+              </div>
+              <div class="form-body">
+                <textarea id="exportJsonArea" class="code-area" rows="16" readonly></textarea>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Impor Aturan dari JSON</h2>
+                  <p class="muted">Pilih berkas .json atau tempel langsung. Skema divalidasi ketat sebelum diterapkan.</p>
+                </div>
+              </div>
+              <div class="form-body">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="importFileInput">Unggah Berkas .json</label>
+                    <input type="file" id="importFileInput" accept=".json,application/json" />
+                  </div>
+                  <div class="field">
+                    <label for="importModeSelect">Mode Impor</label>
+                    <select id="importModeSelect">
+                      <option value="merge">Gabungkan dengan aturan saat ini</option>
+                      <option value="replace">Timpa semua aturan</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="importJsonArea">Konten JSON</label>
+                  <textarea id="importJsonArea" class="code-area" rows="11" placeholder='{"schemaVersion":1,"app":"bookmark-rules-extension","rules":[...]}'></textarea>
+                </div>
+                <p id="importError" class="error-box" role="alert" hidden></p>
+                <button type="button" id="applyImportBtn" class="btn btn-primary">Validasi &amp; Impor Aturan</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- DRY-RUN SORT CONFIRMATION DIALOG -->
+    <div id="previewModal" class="modal-backdrop" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="modalTitle">Konfirmasi Perubahan Sortir</h2>
+            <p id="modalSummary" class="muted"></p>
+          </div>
+          <button type="button" id="closeModalBtn" class="btn btn-secondary">Tutup</button>
+        </div>
+        <div id="modalMoveList" class="divide-list modal-scroll"></div>
+        <div class="modal-footer">
+          <button type="button" id="cancelModalBtn" class="btn btn-secondary">Batal</button>
+          <button type="button" id="confirmSortBtn" class="btn btn-primary">Terapkan Perubahan</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
+`;
+}
+
+export function createOptionsCss(): string {
+  return `* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 14px;
+  line-height: 1.5;
+}
+h1, h2, h3 { margin: 0; font-weight: 600; color: #0f172a; }
+h1 { font-size: 18px; }
+h2 { font-size: 15px; }
+p { margin: 0; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.muted { color: #64748b; font-size: 12px; }
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+.header-inner {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 14px 24px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand-wrap { display: flex; flex-direction: column; gap: 2px; }
+.subtitle { font-size: 12px; color: #64748b; }
+.header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tabs {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 0 24px;
+  display: flex;
+  gap: 20px;
+  overflow-x: auto;
+}
+.tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 10px 2px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tab:hover { color: #0f172a; }
+.tab.active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+
+.container { max-width: 1160px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
+.tab-panel { display: flex; flex-direction: column; gap: 20px; }
+.tab-panel[hidden] { display: none; }
+
+.grid-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; align-items: start; }
+.grid-two-wide { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .grid-two-wide { grid-template-columns: 1fr; } }
+.stack { display: flex; flex-direction: column; gap: 20px; }
+
+.card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
+.card-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.form-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.border-top { border-top: 1px solid #e2e8f0; }
+
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+@media (max-width: 700px) { .field-row, .field-row-3 { grid-template-columns: 1fr; } }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label, .field-label { font-size: 12px; font-weight: 500; color: #334155; }
+.spaced-top { margin-top: 8px; }
+
+input[type="text"], input[type="search"], select, textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #ffffff;
+  color: #0f172a;
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid #2563eb;
+  outline-offset: -1px;
+}
+.search-input { max-width: 280px; }
+.compact-select { width: auto; padding: 4px 8px; font-size: 12px; }
+.code-area { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.inline-form { display: flex; gap: 8px; }
+.inline-form input { flex: 1; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-primary { background: #2563eb; color: #ffffff; }
+.btn-primary:hover { background: #1d4ed8; }
+.btn-secondary { background: #ffffff; color: #1e293b; border-color: #cbd5e1; }
+.btn-secondary:hover { background: #f1f5f9; }
+.btn-danger { background: #ffffff; color: #dc2626; border-color: #fecaca; }
+.btn-danger:hover { background: #fef2f2; }
+.btn-sm { padding: 5px 10px; font-size: 12px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.form-actions { display: flex; gap: 8px; }
+
+.divide-list > * { border-bottom: 1px solid #e2e8f0; }
+.divide-list > *:last-child { border-bottom: none; }
+.list-row {
+  padding: 14px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.row-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 3px; }
+.row-title { font-weight: 600; color: #0f172a; font-size: 13px; }
+.row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.row-disabled { opacity: 0.6; background: #f8fafc; }
+
+.settings-strip {
+  padding: 12px 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+}
+.inline-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+.dup-group { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+.dup-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.dup-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dup-option:hover { background: #f8fafc; }
+
+.notice {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 13px;
+  font-weight: 500;
+}
+.error-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 12px;
+}
+.info-box {
+  padding: 12px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12px;
+  color: #334155;
+}
+.empty-state { padding: 28px 18px; text-align: center; color: #64748b; font-size: 13px; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.modal-backdrop[hidden] { display: none; }
+.modal-card {
+  width: 100%;
+  max-width: 720px;
+  max-height: 85vh;
+  background: #ffffff;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-scroll { overflow-y: auto; flex: 1; }
+.modal-footer {
+  padding: 14px 18px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.move-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px 18px; cursor: pointer; }
+.move-item:hover { background: #f8fafc; }
+`;
+}
+
+export function createOptionsJs(): string {
+  return `// Bookmark Rules — Full Options Page Controller (100% Local, MV3 CSP Compliant)
+import { findDuplicateGroups, matchRule } from './rules-engine.js';
+
+const STORAGE_KEYS = [
+  'bookmark_rules_list',
+  'bookmark_rules_settings',
+  'bookmark_rules_aliases',
+  'bookmark_rules_categories',
+  'bookmark_rules_tags',
+  'bookmark_rules_metadata',
+];
+
+const state = {
+  rules: [],
+  settings: {
+    autoSortOnCreate: false,
+    confirmBeforeManualSort: true,
+    stripTrackingParams: true,
+    minPathSegmentsForCrossDomain: 2,
+  },
+  aliases: [],
+  categories: ['Pengembangan', 'Desain', 'Riset', 'Artikel', 'Keuangan', 'Belanja'],
+  tags: ['dokumentasi', 'review-kode', 'riset', 'referensi-ui', 'keamanan', 'baca-nanti'],
+  metadata: {}, // { [bookmarkId]: { tags: string[], category: string } }
+  bookmarks: [],
+  folderMap: new Map(),
+  pendingMoves: [],
+};
+
+const el = {
+  notice: document.getElementById('globalNotice'),
+  autoSortToggle: document.getElementById('autoSortHeaderToggle'),
+  runPreviewBtn: document.getElementById('runPreviewBtn'),
+  tabs: Array.from(document.querySelectorAll('.tab')),
+  panels: {
+    rules: document.getElementById('panel-rules'),
+    bookmarks: document.getElementById('panel-bookmarks'),
+    duplicates: document.getElementById('panel-duplicates'),
+    io: document.getElementById('panel-io'),
+  },
+  rulesCountLabel: document.getElementById('rulesCountLabel'),
+  rulesList: document.getElementById('rulesList'),
+  ruleForm: document.getElementById('ruleForm'),
+  ruleFormHeading: document.getElementById('ruleFormHeading'),
+  editRuleId: document.getElementById('editRuleId'),
+  ruleName: document.getElementById('ruleName'),
+  ruleTarget: document.getElementById('ruleTarget'),
+  ruleDomain: document.getElementById('ruleDomain'),
+  rulePath: document.getElementById('rulePath'),
+  rulePathMode: document.getElementById('rulePathMode'),
+  ruleTitleKw: document.getElementById('ruleTitleKw'),
+  ruleMatchTags: document.getElementById('ruleMatchTags'),
+  ruleMatchCategory: document.getElementById('ruleMatchCategory'),
+  ruleAssignTags: document.getElementById('ruleAssignTags'),
+  ruleAssignCategory: document.getElementById('ruleAssignCategory'),
+  ruleFormError: document.getElementById('ruleFormError'),
+  cancelEditRuleBtn: document.getElementById('cancelEditRuleBtn'),
+  testerUrl: document.getElementById('testerUrl'),
+  testerTitle: document.getElementById('testerTitle'),
+  testerTag: document.getElementById('testerTag'),
+  testerResult: document.getElementById('testerResult'),
+  categoriesText: document.getElementById('categoriesText'),
+  tagsText: document.getElementById('tagsText'),
+  addCategoryForm: document.getElementById('addCategoryForm'),
+  newCategoryInput: document.getElementById('newCategoryInput'),
+  addTagForm: document.getElementById('addTagForm'),
+  newTagInput: document.getElementById('newTagInput'),
+  bookmarkSearchInput: document.getElementById('bookmarkSearchInput'),
+  bookmarksList: document.getElementById('bookmarksList'),
+  rescanDuplicatesBtn: document.getElementById('rescanDuplicatesBtn'),
+  stripTrackingToggle: document.getElementById('stripTrackingToggle'),
+  minSegmentsSelect: document.getElementById('minSegmentsSelect'),
+  duplicatesList: document.getElementById('duplicatesList'),
+  aliasesList: document.getElementById('aliasesList'),
+  addAliasForm: document.getElementById('addAliasForm'),
+  aliasFromInput: document.getElementById('aliasFromInput'),
+  aliasToInput: document.getElementById('aliasToInput'),
+  aliasNoteInput: document.getElementById('aliasNoteInput'),
+  exportJsonArea: document.getElementById('exportJsonArea'),
+  downloadJsonBtn: document.getElementById('downloadJsonBtn'),
+  importFileInput: document.getElementById('importFileInput'),
+  importModeSelect: document.getElementById('importModeSelect'),
+  importJsonArea: document.getElementById('importJsonArea'),
+  importError: document.getElementById('importError'),
+  applyImportBtn: document.getElementById('applyImportBtn'),
+  previewModal: document.getElementById('previewModal'),
+  modalSummary: document.getElementById('modalSummary'),
+  modalMoveList: document.getElementById('modalMoveList'),
+  closeModalBtn: document.getElementById('closeModalBtn'),
+  cancelModalBtn: document.getElementById('cancelModalBtn'),
+  confirmSortBtn: document.getElementById('confirmSortBtn'),
+};
+
+function showNotice(message) {
+  el.notice.textContent = message;
+  el.notice.hidden = false;
+}
+
+function normalizeFolderPath(raw) {
+  return String(raw || '').split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
+}
+
+function parseCsvTags(raw) {
+  return Array.from(
+    new Set(
+      String(raw || '')
+        .split(',')
+        .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+        .filter(Boolean)
+    )
+  );
+}
+
+async function persistAll() {
+  await chrome.storage.local.set({
+    bookmark_rules_list: state.rules,
+    bookmark_rules_settings: state.settings,
+    bookmark_rules_aliases: state.aliases,
+    bookmark_rules_categories: state.categories,
+    bookmark_rules_tags: state.tags,
+    bookmark_rules_metadata: state.metadata,
+  });
+  renderExportJson();
+}
+
+async function loadBookmarksFromBrowser() {
+  const tree = await chrome.bookmarks.getTree();
+  const bookmarks = [];
+  const folderMap = new Map();
+
+  function walk(nodes, parentPath) {
+    for (const node of nodes) {
+      if (node.url) {
+        const meta = state.metadata[node.id] || { tags: [], category: '' };
+        bookmarks.push({
+          id: node.id,
+          parentId: node.parentId,
+          title: node.title || node.url,
+          url: node.url,
+          folderPath: parentPath || 'Bookmarks',
+          tags: Array.isArray(meta.tags) ? meta.tags : [],
+          category: typeof meta.category === 'string' ? meta.category : '',
+        });
+      } else {
+        const nextPath = node.title
+          ? (parentPath ? parentPath + ' / ' + node.title : node.title)
+          : parentPath;
+        folderMap.set(node.id, nextPath || 'Bookmarks');
+        if (Array.isArray(node.children)) {
+          walk(node.children, nextPath);
+        }
+      }
+    }
+  }
+
+  walk(tree, '');
+  state.bookmarks = bookmarks;
+  state.folderMap = folderMap;
+}
+
+async function loadInitialData() {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS);
+
+  if (!Array.isArray(stored.bookmark_rules_list)) {
+    try {
+      const res = await fetch(chrome.runtime.getURL('default-rules.json'));
+      const defaults = await res.json();
+      state.rules = Array.isArray(defaults.rules) ? defaults.rules : [];
+      state.aliases = Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [];
+      if (Array.isArray(defaults.categories)) state.categories = defaults.categories;
+      if (Array.isArray(defaults.tags)) state.tags = defaults.tags;
+      if (defaults.settings) state.settings = { ...state.settings, ...defaults.settings };
+      await persistAll();
+    } catch {
+      state.rules = [];
+    }
+  } else {
+    state.rules = stored.bookmark_rules_list;
+    if (stored.bookmark_rules_settings) state.settings = { ...state.settings, ...stored.bookmark_rules_settings };
+    if (Array.isArray(stored.bookmark_rules_aliases)) state.aliases = stored.bookmark_rules_aliases;
+    if (Array.isArray(stored.bookmark_rules_categories)) state.categories = stored.bookmark_rules_categories;
+    if (Array.isArray(stored.bookmark_rules_tags)) state.tags = stored.bookmark_rules_tags;
+    if (stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object') {
+      state.metadata = stored.bookmark_rules_metadata;
+    }
+  }
+
+  await loadBookmarksFromBrowser();
+  renderAll();
+
+  const hashTab = window.location.hash.replace('#', '');
+  if (hashTab && el.panels[hashTab]) {
+    switchTab(hashTab);
+  }
+}
+
+function switchTab(tabName) {
+  for (const btn of el.tabs) {
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  for (const [key, panel] of Object.entries(el.panels)) {
+    panel.hidden = key !== tabName;
+  }
+}
+
+function renderCategorySelects() {
+  const selects = [
+    { node: el.ruleMatchCategory, emptyLabel: 'Apa saja' },
+    { node: el.ruleAssignCategory, emptyLabel: 'Biarkan seperti semula' },
+  ];
+  for (const item of selects) {
+    const currentVal = item.node.value;
+    item.node.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = item.emptyLabel;
+    item.node.appendChild(defOpt);
+    for (const cat of state.categories) {
+      const opt = document.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      item.node.appendChild(opt);
+    }
+    item.node.value = currentVal;
+  }
+  el.categoriesText.textContent = state.categories.join(' · ') || 'Belum ada kategori';
+  el.tagsText.textContent = state.tags.map((t) => '#' + t).join(' · ') || 'Belum ada tag';
+}
+
+function renderRules() {
+  const ordered = [...state.rules].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const activeCount = ordered.filter((r) => r.enabled).length;
+  el.rulesCountLabel.textContent = activeCount + ' aktif / ' + ordered.length + ' total';
+  el.rulesList.replaceChildren();
+
+  if (ordered.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Belum ada aturan sortir. Tambahkan aturan pertama Anda di formulir bawah.';
+    el.rulesList.appendChild(empty);
+    renderLiveTester();
+    return;
+  }
+
+  ordered.forEach((rule, index) => {
+    const row = document.createElement('div');
+    row.className = 'list-row' + (rule.enabled ? '' : ' row-disabled');
+
+    const main = document.createElement('div');
+    main.className = 'row-main';
+
+    const title = document.createElement('div');
+    title.className = 'row-title';
+    title.textContent = '#' + (index + 1) + '  ' + rule.name + (rule.enabled ? '' : ' (Nonaktif)');
+    main.appendChild(title);
+
+    const conds = [];
+    if (rule.domainPattern) conds.push('Domain: ' + rule.domainPattern);
+    if (rule.pathPattern) conds.push('Path (' + (rule.pathMatchType || 'contains') + '): ' + rule.pathPattern);
+    if (rule.titleKeyword) conds.push('Judul: ' + rule.titleKeyword);
+    if (Array.isArray(rule.matchTags) && rule.matchTags.length) {
+      conds.push('Tag: ' + rule.matchTags.map((t) => '#' + t).join(', '));
+    }
+    if (rule.matchCategory) conds.push('Kategori: ' + rule.matchCategory);
+
+    const condLine = document.createElement('p');
+    condLine.className = 'mono muted';
+    condLine.textContent = conds.join(' · ');
+    main.appendChild(condLine);
+
+    const targetLine = document.createElement('p');
+    targetLine.className = 'muted';
+    let targetText = 'Folder tujuan: ' + rule.targetFolderPath;
+    if (Array.isArray(rule.assignTags) && rule.assignTags.length) {
+      targetText += ' · Auto-tag: ' + rule.assignTags.map((t) => '#' + t).join(', ');
+    }
+    if (rule.assignCategory) targetText += ' · Kategori: ' + rule.assignCategory;
+    targetLine.textContent = targetText;
+    main.appendChild(targetLine);
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+
+    const toggleLabel = document.createElement('label');
+    toggleLabel.className = 'inline-check';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = Boolean(rule.enabled);
+    checkbox.addEventListener('change', async () => {
+      rule.enabled = checkbox.checked;
+      await persistAll();
+      renderRules();
+    });
+    const toggleSpan = document.createElement('span');
+    toggleSpan.textContent = 'Aktif';
+    toggleLabel.append(checkbox, toggleSpan);
+    actions.appendChild(toggleLabel);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-secondary btn-sm';
+    editBtn.textContent = 'Ubah';
+    editBtn.addEventListener('click', () => startEditRule(rule));
+    actions.appendChild(editBtn);
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn btn-secondary btn-sm';
+    upBtn.textContent = 'Naik';
+    upBtn.disabled = index === 0;
+    upBtn.addEventListener('click', () => moveRulePriority(rule.id, -1));
+    actions.appendChild(upBtn);
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'btn btn-secondary btn-sm';
+    downBtn.textContent = 'Turun';
+    downBtn.disabled = index === ordered.length - 1;
+    downBtn.addEventListener('click', () => moveRulePriority(rule.id, 1));
+    actions.appendChild(downBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger btn-sm';
+    delBtn.textContent = 'Hapus';
+    delBtn.addEventListener('click', async () => {
+      state.rules = state.rules.filter((r) => r.id !== rule.id);
+      await persistAll();
+      renderRules();
+      showNotice('Aturan "' + rule.name + '" dihapus.');
+    });
+    actions.appendChild(delBtn);
+
+    row.append(main, actions);
+    el.rulesList.appendChild(row);
+  });
+
+  renderLiveTester();
+}
+
+function startEditRule(rule) {
+  el.editRuleId.value = rule.id;
+  el.ruleFormHeading.textContent = 'Ubah Aturan: ' + rule.name;
+  el.ruleName.value = rule.name || '';
+  el.ruleTarget.value = rule.targetFolderPath || '';
+  el.ruleDomain.value = rule.domainPattern || '';
+  el.rulePath.value = rule.pathPattern || '';
+  el.rulePathMode.value = rule.pathMatchType || 'contains';
+  el.ruleTitleKw.value = rule.titleKeyword || '';
+  el.ruleMatchTags.value = Array.isArray(rule.matchTags) ? rule.matchTags.join(', ') : '';
+  el.ruleMatchCategory.value = rule.matchCategory || '';
+  el.ruleAssignTags.value = Array.isArray(rule.assignTags) ? rule.assignTags.join(', ') : '';
+  el.ruleAssignCategory.value = rule.assignCategory || '';
+  el.cancelEditRuleBtn.hidden = false;
+  el.ruleName.focus();
+}
+
+function resetRuleForm() {
+  el.editRuleId.value = '';
+  el.ruleFormHeading.textContent = 'Tambah Aturan Baru';
+  el.ruleForm.reset();
+  el.ruleFormError.hidden = true;
+  el.cancelEditRuleBtn.hidden = true;
+}
+
+async function moveRulePriority(ruleId, delta) {
+  const ordered = [...state.rules].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const idx = ordered.findIndex((r) => r.id === ruleId);
+  const swapIdx = idx + delta;
+  if (idx < 0 || swapIdx < 0 || swapIdx >= ordered.length) return;
+  [ordered[idx], ordered[swapIdx]] = [ordered[swapIdx], ordered[idx]];
+  state.rules = ordered.map((r, i) => ({ ...r, priority: i + 1 }));
+  await persistAll();
+  renderRules();
+}
+
+function renderLiveTester() {
+  const sample = {
+    title: el.testerTitle.value,
+    url: el.testerUrl.value,
+    tags: parseCsvTags(el.testerTag.value),
+    category: '',
+  };
+  const matched = matchRule(sample, state.rules);
+  if (matched) {
+    el.testerResult.textContent =
+      'Cocok dengan aturan "' + matched.name + '" → Folder tujuan: ' + matched.targetFolderPath;
+  } else {
+    el.testerResult.textContent = 'Belum ada aturan aktif yang cocok dengan URL ini.';
+  }
+}
+
+function renderBookmarks() {
+  const query = el.bookmarkSearchInput.value.trim().toLowerCase();
+  const filtered = state.bookmarks.filter((bm) => {
+    if (!query) return true;
+    return (
+      bm.title.toLowerCase().includes(query) ||
+      bm.url.toLowerCase().includes(query) ||
+      bm.tags.some((t) => t.includes(query)) ||
+      bm.category.toLowerCase().includes(query)
+    );
+  });
+
+  el.bookmarksList.replaceChildren();
+  if (filtered.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Tidak ada bookmark yang cocok.';
+    el.bookmarksList.appendChild(empty);
+    return;
+  }
+
+  for (const bm of filtered.slice(0, 150)) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+
+    const main = document.createElement('div');
+    main.className = 'row-main';
+    const title = document.createElement('div');
+    title.className = 'row-title';
+    title.textContent = bm.title;
+    const urlLine = document.createElement('p');
+    urlLine.className = 'mono muted';
+    urlLine.textContent = bm.url;
+    const folderLine = document.createElement('p');
+    folderLine.className = 'muted';
+    folderLine.textContent = 'Folder: ' + bm.folderPath;
+    main.append(title, urlLine, folderLine);
+
+    const controls = document.createElement('div');
+    controls.className = 'row-actions';
+
+    const catSelect = document.createElement('select');
+    catSelect.className = 'compact-select';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Kategori...';
+    catSelect.appendChild(noneOpt);
+    for (const c of state.categories) {
+      const opt = document.createElement('option');
+      opt.value = c;
+      opt.textContent = c;
+      catSelect.appendChild(opt);
+    }
+    catSelect.value = bm.category;
+
+    const tagsInput = document.createElement('input');
+    tagsInput.type = 'text';
+    tagsInput.style.width = '150px';
+    tagsInput.placeholder = 'tag1, tag2';
+    tagsInput.value = bm.tags.join(', ');
+
+    const saveMetaBtn = document.createElement('button');
+    saveMetaBtn.type = 'button';
+    saveMetaBtn.className = 'btn btn-secondary btn-sm';
+    saveMetaBtn.textContent = 'Simpan Label';
+    saveMetaBtn.addEventListener('click', async () => {
+      const nextTags = parseCsvTags(tagsInput.value);
+      const nextCat = catSelect.value;
+      bm.tags = nextTags;
+      bm.category = nextCat;
+      state.metadata[bm.id] = { tags: nextTags, category: nextCat };
+      for (const t of nextTags) {
+        if (!state.tags.includes(t)) state.tags.push(t);
+      }
+      await persistAll();
+      renderCategorySelects();
+      showNotice('Tag & kategori untuk "' + bm.title + '" tersimpan lokal.');
+    });
+
+    controls.append(catSelect, tagsInput, saveMetaBtn);
+    row.append(main, controls);
+    el.bookmarksList.appendChild(row);
+  }
+}
+
+function renderAliases() {
+  el.aliasesList.replaceChildren();
+  if (state.aliases.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Belum ada alias migrasi domain.';
+    el.aliasesList.appendChild(empty);
+    return;
+  }
+
+  for (const alias of state.aliases) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const main = document.createElement('div');
+    main.className = 'row-main';
+    const pair = document.createElement('p');
+    pair.className = 'mono';
+    pair.textContent = alias.fromDomain + ' → ' + alias.toDomain;
+    main.appendChild(pair);
+    if (alias.note) {
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = alias.note;
+      main.appendChild(note);
+    }
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-danger btn-sm';
+    delBtn.textContent = 'Hapus';
+    delBtn.addEventListener('click', async () => {
+      state.aliases = state.aliases.filter((a) => a.id !== alias.id);
+      await persistAll();
+      renderAliases();
+      renderDuplicates();
+    });
+    row.append(main, delBtn);
+    el.aliasesList.appendChild(row);
+  }
+}
+
+function renderDuplicates() {
+  el.stripTrackingToggle.checked = Boolean(state.settings.stripTrackingParams);
+  el.minSegmentsSelect.value = String(state.settings.minPathSegmentsForCrossDomain || 2);
+
+  const groups = findDuplicateGroups(
+    state.bookmarks,
+    state.aliases,
+    state.settings.minPathSegmentsForCrossDomain || 2,
+    Boolean(state.settings.stripTrackingParams)
+  );
+
+  el.duplicatesList.replaceChildren();
+  if (groups.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Tidak ditemukan bookmark duplikat di browser Anda.';
+    el.duplicatesList.appendChild(empty);
+    return;
+  }
+
+  for (const group of groups) {
+    const wrap = document.createElement('div');
+    wrap.className = 'dup-group';
+
+    let keepId = group.items[0].id;
+
+    const head = document.createElement('div');
+    head.className = 'dup-head';
+    const meta = document.createElement('div');
+    const title = document.createElement('p');
+    title.className = 'row-title';
+    title.textContent =
+      group.reason === 'exact_canonical'
+        ? 'URL Kanonis Persis'
+        : group.reason === 'domain_alias_path'
+        ? 'Migrasi Domain Terdaftar'
+        : 'Path Sama di Domain Berbeda';
+    const keyP = document.createElement('p');
+    keyP.className = 'mono muted';
+    keyP.textContent = 'Kunci bersama: ' + group.key;
+    meta.append(title, keyP);
+
+    const cleanBtn = document.createElement('button');
+    cleanBtn.type = 'button';
+    cleanBtn.className = 'btn btn-primary btn-sm';
+    cleanBtn.textContent = 'Hapus ' + (group.items.length - 1) + ' Duplikat';
+    cleanBtn.addEventListener('click', async () => {
+      const toRemove = group.items.filter((i) => i.id !== keepId);
+      for (const item of toRemove) {
+        try {
+          await chrome.bookmarks.remove(item.id);
+        } catch {
+          // ignore if already removed
+        }
+      }
+      await loadBookmarksFromBrowser();
+      renderBookmarks();
+      renderDuplicates();
+      showNotice('Menghapus ' + toRemove.length + ' bookmark duplikat.');
+    });
+
+    head.append(meta, cleanBtn);
+    wrap.appendChild(head);
+
+    for (const item of group.items) {
+      const label = document.createElement('label');
+      label.className = 'dup-option';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'dup-' + group.key;
+      radio.checked = item.id === keepId;
+      radio.addEventListener('change', () => {
+        keepId = item.id;
+      });
+      const info = document.createElement('div');
+      const t = document.createElement('p');
+      t.className = 'row-title';
+      t.textContent = item.title;
+      const u = document.createElement('p');
+      u.className = 'mono muted';
+      u.textContent = item.url;
+      const f = document.createElement('p');
+      f.className = 'muted';
+      f.textContent = 'Folder: ' + item.folderPath;
+      info.append(t, u, f);
+      label.append(radio, info);
+      wrap.appendChild(label);
+    }
+
+    el.duplicatesList.appendChild(wrap);
+  }
+}
+
+function renderExportJson() {
+  const payload = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    app: 'bookmark-rules-extension',
+    rules: state.rules,
+    categories: state.categories,
+    tags: state.tags,
+    domainAliases: state.aliases,
+    settings: state.settings,
+  };
+  el.exportJsonArea.value = JSON.stringify(payload, null, 2);
+}
+
+function renderAll() {
+  el.autoSortToggle.checked = Boolean(state.settings.autoSortOnCreate);
+  renderCategorySelects();
+  renderRules();
+  renderBookmarks();
+  renderAliases();
+  renderDuplicates();
+  renderExportJson();
+}
+
+async function ensureFolderPath(folderPath) {
+  const tree = await chrome.bookmarks.getTree();
+  const rootChildren = tree[0]?.children || [];
+  let parentId = (rootChildren.find((n) => n.id === '1') || rootChildren[0])?.id || '1';
+  const parts = String(folderPath).split('/').map((s) => s.trim()).filter(Boolean);
+  for (const part of parts) {
+    const children = await chrome.bookmarks.getChildren(parentId);
+    const found = children.find((c) => !c.url && c.title.toLowerCase() === part.toLowerCase());
+    parentId = found ? found.id : (await chrome.bookmarks.create({ parentId, title: part })).id;
+  }
+  return parentId;
+}
+
+async function openSortPreviewModal() {
+  await loadBookmarksFromBrowser();
+  state.pendingMoves = [];
+
+  for (const bm of state.bookmarks) {
+    const matched = matchRule(bm, state.rules);
+    if (!matched || !matched.targetFolderPath) continue;
+    const normalizedTarget = normalizeFolderPath(matched.targetFolderPath);
+    if (bm.folderPath.toLowerCase().endsWith(normalizedTarget.toLowerCase())) continue;
+    state.pendingMoves.push({ bm, rule: matched, targetPath: normalizedTarget, selected: true });
+  }
+
+  el.modalMoveList.replaceChildren();
+  if (state.pendingMoves.length === 0) {
+    el.modalSummary.textContent = 'Semua bookmark Anda sudah berada di folder yang sesuai aturan.';
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Tidak ada perubahan yang perlu diterapkan.';
+    el.modalMoveList.appendChild(empty);
+    el.confirmSortBtn.disabled = true;
+  } else {
+    el.modalSummary.textContent =
+      state.pendingMoves.length + ' bookmark akan dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
+    el.confirmSortBtn.disabled = false;
+    for (const move of state.pendingMoves) {
+      const itemLabel = document.createElement('label');
+      itemLabel.className = 'move-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.addEventListener('change', () => {
+        move.selected = cb.checked;
+      });
+      const info = document.createElement('div');
+      const title = document.createElement('p');
+      title.className = 'row-title';
+      title.textContent = move.bm.title;
+      const route = document.createElement('p');
+      route.className = 'muted';
+      route.textContent = move.bm.folderPath + ' → ' + move.targetPath + ' · Aturan: ' + move.rule.name;
+      info.append(title, route);
+      itemLabel.append(cb, info);
+      el.modalMoveList.appendChild(itemLabel);
+    }
+  }
+
+  el.previewModal.hidden = false;
+}
+
+// Event bindings
+for (const btn of el.tabs) {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+}
+
+el.autoSortToggle.addEventListener('change', async () => {
+  state.settings.autoSortOnCreate = el.autoSortToggle.checked;
+  await persistAll();
+  showNotice(
+    state.settings.autoSortOnCreate
+      ? 'Sortir otomatis aktif: bookmark baru langsung diarahkan sesuai aturan.'
+      : 'Mode manual aktif: sortir hanya berjalan setelah Anda konfirmasi.'
+  );
+});
+
+el.ruleForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  el.ruleFormError.hidden = true;
+
+  const name = el.ruleName.value.trim();
+  const targetFolderPath = normalizeFolderPath(el.ruleTarget.value);
+  const domainPattern = el.ruleDomain.value.trim();
+  const pathPattern = el.rulePath.value.trim();
+  const pathMatchType = el.rulePathMode.value;
+  const titleKeyword = el.ruleTitleKw.value.trim();
+  const matchTags = parseCsvTags(el.ruleMatchTags.value);
+  const matchCategory = el.ruleMatchCategory.value;
+  const assignTags = parseCsvTags(el.ruleAssignTags.value);
+  const assignCategory = el.ruleAssignCategory.value;
+
+  if (!name || !targetFolderPath) {
+    el.ruleFormError.textContent = 'Nama aturan dan folder tujuan wajib diisi.';
+    el.ruleFormError.hidden = false;
+    return;
+  }
+  if (!domainPattern && !pathPattern && !titleKeyword && matchTags.length === 0 && !matchCategory) {
+    el.ruleFormError.textContent = 'Isi minimal satu kondisi (Domain, Path, Judul, Tag, atau Kategori).';
+    el.ruleFormError.hidden = false;
+    return;
+  }
+
+  const editId = el.editRuleId.value;
+  if (editId) {
+    state.rules = state.rules.map((r) =>
+      r.id === editId
+        ? {
+            ...r,
+            name,
+            domainPattern,
+            pathPattern,
+            pathMatchType,
+            titleKeyword,
+            matchTags,
+            matchCategory,
+            targetFolderPath,
+            assignTags,
+            assignCategory,
+          }
+        : r
+    );
+    showNotice('Aturan "' + name + '" diperbarui.');
+  } else {
+    const maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+    state.rules.push({
+      id: 'rule-' + Date.now(),
+      name,
+      enabled: true,
+      priority: maxPrio + 1,
+      domainPattern,
+      pathPattern,
+      pathMatchType,
+      titleKeyword,
+      matchTags,
+      matchCategory,
+      targetFolderPath,
+      assignTags,
+      assignCategory,
+    });
+    showNotice('Aturan baru "' + name + '" disimpan.');
+  }
+
+  await persistAll();
+  resetRuleForm();
+  renderRules();
+});
+
+el.cancelEditRuleBtn.addEventListener('click', resetRuleForm);
+el.testerUrl.addEventListener('input', renderLiveTester);
+el.testerTitle.addEventListener('input', renderLiveTester);
+el.testerTag.addEventListener('input', renderLiveTester);
+
+el.addCategoryForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const val = el.newCategoryInput.value.trim();
+  if (!val) return;
+  if (!state.categories.includes(val)) state.categories.push(val);
+  el.newCategoryInput.value = '';
+  await persistAll();
+  renderCategorySelects();
+  renderBookmarks();
+});
+
+el.addTagForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const val = el.newTagInput.value.trim().replace(/^#/, '').toLowerCase();
+  if (!val) return;
+  if (!state.tags.includes(val)) state.tags.push(val);
+  el.newTagInput.value = '';
+  await persistAll();
+  renderCategorySelects();
+});
+
+el.bookmarkSearchInput.addEventListener('input', renderBookmarks);
+el.rescanDuplicatesBtn.addEventListener('click', async () => {
+  await loadBookmarksFromBrowser();
+  renderDuplicates();
+  showNotice('Pemindaian duplikat selesai.');
+});
+
+el.stripTrackingToggle.addEventListener('change', async () => {
+  state.settings.stripTrackingParams = el.stripTrackingToggle.checked;
+  await persistAll();
+  renderDuplicates();
+});
+
+el.minSegmentsSelect.addEventListener('change', async () => {
+  state.settings.minPathSegmentsForCrossDomain = Number(el.minSegmentsSelect.value);
+  await persistAll();
+  renderDuplicates();
+});
+
+el.addAliasForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fromDomain = el.aliasFromInput.value.trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/\\/.*$/, '');
+  const toDomain = el.aliasToInput.value.trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/\\/.*$/, '');
+  const note = el.aliasNoteInput.value.trim();
+  if (!fromDomain || !toDomain || fromDomain === toDomain) return;
+  state.aliases.push({ id: 'alias-' + Date.now(), fromDomain, toDomain, note });
+  el.addAliasForm.reset();
+  await persistAll();
+  renderAliases();
+  renderDuplicates();
+});
+
+el.downloadJsonBtn.addEventListener('click', () => {
+  const blob = new Blob([el.exportJsonArea.value], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'bookmark-rules-aturan-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+el.importFileInput.addEventListener('change', () => {
+  const file = el.importFileInput.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    el.importJsonArea.value = typeof reader.result === 'string' ? reader.result : '';
+    el.importError.hidden = true;
+  };
+  reader.readAsText(file);
+});
+
+function hasUnsafeKeys(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) return obj.some(hasUnsafeKeys);
+  for (const key of Object.keys(obj)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return true;
+    if (hasUnsafeKeys(obj[key])) return true;
+  }
+  return false;
+}
+
+el.applyImportBtn.addEventListener('click', async () => {
+  el.importError.hidden = true;
+  try {
+    const parsed = JSON.parse(el.importJsonArea.value.trim());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasUnsafeKeys(parsed)) {
+      throw new Error('Berkas JSON tidak valid atau mengandung kunci tidak aman.');
+    }
+    const validApps = new Set(['bookmark-rules-extension', 'marka-bookmark-extension']);
+    if (!validApps.has(parsed.app) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.rules)) {
+      throw new Error('Format bukan berkas ekspor Bookmark Rules v1.');
+    }
+    const mode = el.importModeSelect.value;
+    if (mode === 'replace') {
+      state.rules = parsed.rules;
+      if (Array.isArray(parsed.domainAliases)) state.aliases = parsed.domainAliases;
+      if (Array.isArray(parsed.categories) && parsed.categories.length) state.categories = parsed.categories;
+      if (Array.isArray(parsed.tags) && parsed.tags.length) state.tags = parsed.tags;
+      if (parsed.settings) state.settings = { ...state.settings, ...parsed.settings };
+    } else {
+      const ids = new Set(state.rules.map((r) => r.id));
+      for (const r of parsed.rules) {
+        if (!ids.has(r.id)) state.rules.push({ ...r, priority: state.rules.length + 1 });
+      }
+      if (Array.isArray(parsed.domainAliases)) {
+        const keys = new Set(state.aliases.map((a) => a.fromDomain + '->' + a.toDomain));
+        for (const a of parsed.domainAliases) {
+          if (!keys.has(a.fromDomain + '->' + a.toDomain)) state.aliases.push(a);
+        }
+      }
+      if (Array.isArray(parsed.categories)) {
+        state.categories = Array.from(new Set([...state.categories, ...parsed.categories]));
+      }
+      if (Array.isArray(parsed.tags)) {
+        state.tags = Array.from(new Set([...state.tags, ...parsed.tags]));
+      }
+    }
+    await persistAll();
+    renderAll();
+    showNotice('Berhasil mengimpor ' + parsed.rules.length + ' aturan (' + mode + ').');
+  } catch (err) {
+    el.importError.textContent = err instanceof Error ? err.message : 'Gagal membaca JSON.';
+    el.importError.hidden = false;
+  }
+});
+
+el.runPreviewBtn.addEventListener('click', openSortPreviewModal);
+el.closeModalBtn.addEventListener('click', () => { el.previewModal.hidden = true; });
+el.cancelModalBtn.addEventListener('click', () => { el.previewModal.hidden = true; });
+el.confirmSortBtn.addEventListener('click', async () => {
+  let moved = 0;
+  for (const move of state.pendingMoves) {
+    if (!move.selected) continue;
+    try {
+      const targetId = await ensureFolderPath(move.targetPath);
+      if (move.bm.parentId !== targetId) {
+        await chrome.bookmarks.move(move.bm.id, { parentId: targetId });
+        moved++;
+      }
+    } catch {
+      // skip locked nodes safely
+    }
+  }
+  el.previewModal.hidden = true;
+  await loadBookmarksFromBrowser();
+  renderBookmarks();
+  showNotice(moved + ' bookmark berhasil dipindahkan sesuai aturan.');
+});
+
+loadInitialData();
+`;
+}

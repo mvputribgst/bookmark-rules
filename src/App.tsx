@@ -447,6 +447,7 @@ export default function App() {
               duplicateCount={duplicateGroups.length}
               onToggleAutoSort={handleToggleAutoSort}
               onOpenSortPreview={() => setSortModalOpen(true)}
+              onNavigateRules={() => setActiveTab('rules')}
               onNavigateDuplicates={() => setActiveTab('duplicates')}
             />
           )}

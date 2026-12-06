@@ -34,6 +34,15 @@ test('[Bundel Ekstensi MV3] Mengekstrak dan menjalankan tests/extension-self-tes
       fs.writeFileSync(fullPath, file.content);
     }
 
+    for (const file of files) {
+      if (file.name.endsWith('.js') || file.name.endsWith('.mjs')) {
+        execFileSync(process.execPath, ['--check', path.join(tmpDir, file.name)], {
+          encoding: 'utf8',
+          timeout: 5000,
+        });
+      }
+    }
+
     const stdout = execFileSync(
       process.execPath,
       [path.join(tmpDir, 'tests/extension-self-test.mjs')],
