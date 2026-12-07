@@ -14,6 +14,7 @@ interface SidebarProps {
   counts: {
     bookmarks: number;
     rules: number;
+    ruleIssues: number;
     duplicates: number;
     pendingMoves: number;
   };
@@ -42,7 +43,9 @@ export function Sidebar({
 }: SidebarProps) {
   const getCountText = (id: ActiveTab): string | null => {
     if (id === 'bookmarks') return String(counts.bookmarks);
-    if (id === 'rules') return String(counts.rules);
+    if (id === 'rules') {
+      return counts.ruleIssues > 0 ? `${counts.rules} · ${counts.ruleIssues}!` : String(counts.rules);
+    }
     if (id === 'duplicates') return String(counts.duplicates);
     return null;
   };
@@ -68,6 +71,7 @@ export function Sidebar({
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           const count = getCountText(item.id);
+          const hasRuleAlert = item.id === 'rules' && counts.ruleIssues > 0;
           return (
             <button
               key={item.id}
@@ -92,8 +96,17 @@ export function Sidebar({
               </span>
               {count !== null && (
                 <span
+                  title={
+                    hasRuleAlert
+                      ? `${counts.ruleIssues} masalah validasi atau konflik aturan terdeteksi`
+                      : undefined
+                  }
                   className={`font-mono text-xs tabular-nums ${
-                    isActive ? 'text-blue-700 font-semibold' : 'text-slate-500'
+                    hasRuleAlert
+                      ? 'text-amber-700 font-semibold'
+                      : isActive
+                        ? 'text-blue-700 font-semibold'
+                        : 'text-slate-500'
                   }`}
                 >
                   {count}

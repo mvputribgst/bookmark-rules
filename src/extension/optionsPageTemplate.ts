@@ -57,6 +57,17 @@ export function createOptionsHtml(): string {
 
         <!-- TAB 1: RULES -->
         <section id="panel-rules" class="tab-panel">
+          <div id="validationCard" class="card">
+            <div class="card-head">
+              <div>
+                <h2 id="validationTitle">Validasi Otomatis Aturan</h2>
+                <p id="validationSubtitle" class="muted">Memeriksa validitas pola dan potensi konflik antar aturan secara otomatis.</p>
+              </div>
+              <span id="validationSummaryCounts" class="mono muted">0 Error · 0 Konflik · 0 Peringatan</span>
+            </div>
+            <div id="validationIssuesList" class="divide-list" hidden></div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div>
@@ -139,6 +150,7 @@ export function createOptionsHtml(): string {
                   </div>
                 </div>
 
+                <div id="ruleDraftPreview" class="warn-box" role="status" hidden></div>
                 <p id="ruleFormError" class="error-box" role="alert" hidden></p>
 
                 <div class="form-actions">
@@ -499,6 +511,23 @@ input:focus, select:focus, textarea:focus {
 .row-title { font-weight: 600; color: #0f172a; font-size: 13px; }
 .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .row-disabled { opacity: 0.6; background: #f8fafc; }
+.row-error { border-left: 3px solid #dc2626; background: #fef2f2; }
+.row-conflict { border-left: 3px solid #d97706; background: #fffbeb; }
+.issue-tag-error { color: #b91c1c; font-weight: 600; font-size: 12px; }
+.issue-tag-conflict { color: #b45309; font-weight: 600; font-size: 12px; }
+.issue-tag-warning { color: #475569; font-weight: 600; font-size: 12px; }
+.warn-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.warn-box[hidden], .divide-list[hidden] { display: none; }
 
 .settings-strip {
   padding: 12px 18px;
@@ -589,7 +618,13 @@ input:focus, select:focus, textarea:focus {
 
 export function createOptionsJs(): string {
   return `// Bookmark Rules — Full Options Page Controller (100% Local, MV3 CSP Compliant)
-import { findDuplicateGroups, matchRule } from './rules-engine.js';
+import {
+  findDuplicateGroups,
+  matchAllRules,
+  matchRule,
+  validateDraftRule,
+  validateRuleset,
+} from './rules-engine.js';
 
 const STORAGE_KEYS = [
   'bookmark_rules_list',
@@ -628,6 +663,10 @@ const el = {
     duplicates: document.getElementById('panel-duplicates'),
     io: document.getElementById('panel-io'),
   },
+  validationTitle: document.getElementById('validationTitle'),
+  validationSubtitle: document.getElementById('validationSubtitle'),
+  validationSummaryCounts: document.getElementById('validationSummaryCounts'),
+  validationIssuesList: document.getElementById('validationIssuesList'),
   rulesCountLabel: document.getElementById('rulesCountLabel'),
   rulesList: document.getElementById('rulesList'),
   ruleForm: document.getElementById('ruleForm'),
@@ -643,6 +682,7 @@ const el = {
   ruleMatchCategory: document.getElementById('ruleMatchCategory'),
   ruleAssignTags: document.getElementById('ruleAssignTags'),
   ruleAssignCategory: document.getElementById('ruleAssignCategory'),
+  ruleDraftPreview: document.getElementById('ruleDraftPreview'),
   ruleFormError: document.getElementById('ruleFormError'),
   cancelEditRuleBtn: document.getElementById('cancelEditRuleBtn'),
   testerUrl: document.getElementById('testerUrl'),
@@ -819,8 +859,156 @@ function renderCategorySelects() {
   el.tagsText.textContent = state.tags.map((t) => '#' + t).join(' · ') || 'Belum ada tag';
 }
 
+async function moveRuleAbove(ruleId, targetRuleId) {
+  const ordered = [...state.rules].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const fromIdx = ordered.findIndex((r) => r.id === ruleId);
+  const targetIdx = ordered.findIndex((r) => r.id === targetRuleId);
+  if (fromIdx < 0 || targetIdx < 0 || fromIdx <= targetIdx) return;
+  const [moved] = ordered.splice(fromIdx, 1);
+  ordered.splice(targetIdx, 0, moved);
+  state.rules = ordered.map((r, i) => ({ ...r, priority: i + 1 }));
+  await persistAll();
+  renderRules();
+}
+
+async function normalizePriorities() {
+  const ordered = [...state.rules].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  state.rules = ordered.map((r, i) => ({ ...r, priority: i + 1 }));
+  await persistAll();
+  renderRules();
+}
+
+function renderValidationSummary(report) {
+  el.validationSummaryCounts.textContent =
+    report.errorCount + ' Error · ' + report.conflictCount + ' Konflik · ' + report.warningCount + ' Peringatan';
+
+  if (report.isHealthy) {
+    el.validationTitle.textContent = 'Validasi Otomatis: Semua Aturan Valid & Bebas Konflik';
+    el.validationSubtitle.textContent =
+      'Memeriksa ' + state.rules.length + ' aturan secara real-time — pola domain, path, dan prioritas bersih.';
+    el.validationIssuesList.hidden = true;
+    el.validationIssuesList.replaceChildren();
+    return;
+  }
+
+  el.validationTitle.textContent = 'Validasi Otomatis: Ditemukan Masalah atau Konflik Aturan';
+  el.validationSubtitle.textContent =
+    'Selesaikan konflik di bawah ini agar tidak ada aturan yang tertutup atau salah sasaran.';
+  el.validationIssuesList.hidden = false;
+  el.validationIssuesList.replaceChildren();
+
+  for (const issue of report.issues) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    const main = document.createElement('div');
+    main.className = 'row-main';
+
+    const head = document.createElement('div');
+    const sevSpan = document.createElement('span');
+    sevSpan.className =
+      issue.severity === 'error'
+        ? 'issue-tag-error'
+        : issue.severity === 'conflict'
+          ? 'issue-tag-conflict'
+          : 'issue-tag-warning';
+    sevSpan.textContent =
+      (issue.severity === 'error' ? '[Error] ' : issue.severity === 'conflict' ? '[Konflik] ' : '[Peringatan] ') +
+      issue.ruleName + ' — ' + issue.title;
+    head.appendChild(sevSpan);
+
+    const msg = document.createElement('p');
+    msg.className = 'muted';
+    msg.textContent = issue.message + ' Saran: ' + issue.suggestion;
+    main.append(head, msg);
+    row.appendChild(main);
+
+    if (issue.suggestedAction) {
+      const fixBtn = document.createElement('button');
+      fixBtn.type = 'button';
+      fixBtn.className = 'btn btn-secondary btn-sm';
+      fixBtn.textContent =
+        issue.suggestedAction === 'move_above_related'
+          ? 'Naikkan di Atas Konflik'
+          : issue.suggestedAction === 'fix_priority'
+            ? 'Rapikan Prioritas'
+            : 'Nonaktifkan';
+      fixBtn.addEventListener('click', async () => {
+        if (issue.suggestedAction === 'move_above_related' && issue.relatedRuleId) {
+          await moveRuleAbove(issue.ruleId, issue.relatedRuleId);
+          showNotice('Prioritas "' + issue.ruleName + '" dinaikkan untuk menyelesaikan konflik.');
+        } else if (issue.suggestedAction === 'fix_priority') {
+          await normalizePriorities();
+          showNotice('Nomor prioritas aturan dirapikan.');
+        } else if (issue.suggestedAction === 'disable_rule') {
+          state.rules = state.rules.map((r) => (r.id === issue.ruleId ? { ...r, enabled: false } : r));
+          await persistAll();
+          renderRules();
+          showNotice('Aturan "' + issue.ruleName + '" dinonaktifkan.');
+        }
+      });
+      row.appendChild(fixBtn);
+    }
+
+    el.validationIssuesList.appendChild(row);
+  }
+}
+
+function getDraftIssues() {
+  const domainPattern = el.ruleDomain.value.trim();
+  const pathPattern = el.rulePath.value.trim();
+  const titleKeyword = el.ruleTitleKw.value.trim();
+  const matchTags = parseCsvTags(el.ruleMatchTags.value);
+  const matchCategory = el.ruleMatchCategory.value;
+  if (!domainPattern && !pathPattern && !titleKeyword && matchTags.length === 0 && !matchCategory) {
+    return [];
+  }
+  const editId = el.editRuleId.value;
+  const existing = editId ? state.rules.find((r) => r.id === editId) : null;
+  const draft = {
+    id: editId || '__draft__',
+    name: el.ruleName.value.trim() || 'Aturan Baru',
+    enabled: existing ? Boolean(existing.enabled) : true,
+    priority: existing ? existing.priority : state.rules.length + 1,
+    domainPattern,
+    pathPattern,
+    pathMatchType: el.rulePathMode.value,
+    titleKeyword,
+    matchTags,
+    matchCategory,
+    targetFolderPath: normalizeFolderPath(el.ruleTarget.value) || 'Folder Baru',
+    assignTags: [],
+    assignCategory: el.ruleAssignCategory.value,
+  };
+  return validateDraftRule(draft, state.rules).filter(
+    (iss) => iss.code !== 'missing_name' && iss.code !== 'missing_target'
+  );
+}
+
+function renderDraftPreview() {
+  const issues = getDraftIssues();
+  el.ruleDraftPreview.replaceChildren();
+  if (issues.length === 0) {
+    el.ruleDraftPreview.hidden = true;
+    return;
+  }
+  const hasErr = issues.some((i) => i.severity === 'error');
+  el.ruleDraftPreview.className = hasErr ? 'error-box' : 'warn-box';
+  const heading = document.createElement('strong');
+  heading.textContent = 'Pratinjau Validasi Otomatis (' + issues.length + ' temuan):';
+  el.ruleDraftPreview.appendChild(heading);
+  for (const iss of issues) {
+    const p = document.createElement('p');
+    p.textContent = '· ' + iss.title + ': ' + iss.message;
+    el.ruleDraftPreview.appendChild(p);
+  }
+  el.ruleDraftPreview.hidden = false;
+}
+
 function renderRules() {
   const ordered = [...state.rules].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const report = validateRuleset(ordered);
+  renderValidationSummary(report);
+
   const activeCount = ordered.filter((r) => r.enabled).length;
   el.rulesCountLabel.textContent = activeCount + ' aktif / ' + ordered.length + ' total';
   el.rulesList.replaceChildren();
@@ -831,19 +1019,29 @@ function renderRules() {
     empty.textContent = 'Belum ada aturan sortir. Tambahkan aturan pertama Anda di formulir bawah.';
     el.rulesList.appendChild(empty);
     renderLiveTester();
+    renderDraftPreview();
     return;
   }
 
   ordered.forEach((rule, index) => {
+    const ruleIssues = report.issuesByRuleId[rule.id] || [];
+    const hasErr = ruleIssues.some((i) => i.severity === 'error');
+    const hasConflict = ruleIssues.some((i) => i.severity === 'conflict');
+
     const row = document.createElement('div');
-    row.className = 'list-row' + (rule.enabled ? '' : ' row-disabled');
+    row.className =
+      'list-row' +
+      (hasErr ? ' row-error' : hasConflict ? ' row-conflict' : rule.enabled ? '' : ' row-disabled');
 
     const main = document.createElement('div');
     main.className = 'row-main';
 
     const title = document.createElement('div');
     title.className = 'row-title';
-    title.textContent = '#' + (index + 1) + '  ' + rule.name + (rule.enabled ? '' : ' (Nonaktif)');
+    title.textContent =
+      '#' + (index + 1) + '  ' + rule.name +
+      (rule.enabled ? '' : ' (Nonaktif)') +
+      (hasErr ? ' · Perlu Perbaikan' : hasConflict ? ' · Konflik Terdeteksi' : '');
     main.appendChild(title);
 
     const conds = [];
@@ -857,7 +1055,7 @@ function renderRules() {
 
     const condLine = document.createElement('p');
     condLine.className = 'mono muted';
-    condLine.textContent = conds.join(' · ');
+    condLine.textContent = conds.join(' · ') || 'Tanpa kondisi pencocokan';
     main.appendChild(condLine);
 
     const targetLine = document.createElement('p');
@@ -869,6 +1067,18 @@ function renderRules() {
     if (rule.assignCategory) targetText += ' · Kategori: ' + rule.assignCategory;
     targetLine.textContent = targetText;
     main.appendChild(targetLine);
+
+    for (const iss of ruleIssues) {
+      const issLine = document.createElement('p');
+      issLine.className =
+        iss.severity === 'error'
+          ? 'issue-tag-error'
+          : iss.severity === 'conflict'
+            ? 'issue-tag-conflict'
+            : 'issue-tag-warning';
+      issLine.textContent = iss.title + ': ' + iss.message;
+      main.appendChild(issLine);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'row-actions';
@@ -928,6 +1138,7 @@ function renderRules() {
   });
 
   renderLiveTester();
+  renderDraftPreview();
 }
 
 function startEditRule(rule) {
@@ -944,6 +1155,7 @@ function startEditRule(rule) {
   el.ruleAssignTags.value = Array.isArray(rule.assignTags) ? rule.assignTags.join(', ') : '';
   el.ruleAssignCategory.value = rule.assignCategory || '';
   el.cancelEditRuleBtn.hidden = false;
+  renderDraftPreview();
   el.ruleName.focus();
 }
 
@@ -952,6 +1164,7 @@ function resetRuleForm() {
   el.ruleFormHeading.textContent = 'Tambah Aturan Baru';
   el.ruleForm.reset();
   el.ruleFormError.hidden = true;
+  el.ruleDraftPreview.hidden = true;
   el.cancelEditRuleBtn.hidden = true;
 }
 
@@ -973,10 +1186,22 @@ function renderLiveTester() {
     tags: parseCsvTags(el.testerTag.value),
     category: '',
   };
-  const matched = matchRule(sample, state.rules);
-  if (matched) {
-    el.testerResult.textContent =
-      'Cocok dengan aturan "' + matched.name + '" → Folder tujuan: ' + matched.targetFolderPath;
+  const allMatches = matchAllRules(sample, state.rules);
+  el.testerResult.replaceChildren();
+  if (allMatches.length > 0) {
+    const winner = allMatches[0];
+    const p1 = document.createElement('p');
+    p1.textContent =
+      'Aturan terpilih: "' + winner.name + '" → Folder tujuan: ' + winner.targetFolderPath;
+    el.testerResult.appendChild(p1);
+    if (allMatches.length > 1) {
+      const p2 = document.createElement('p');
+      p2.className = 'issue-tag-conflict';
+      p2.textContent =
+        'Juga cocok dengan ' + (allMatches.length - 1) + ' aturan lain (dilewati): ' +
+        allMatches.slice(1).map((m) => m.name + ' → ' + m.targetFolderPath).join(', ');
+      el.testerResult.appendChild(p2);
+    }
   } else {
     el.testerResult.textContent = 'Belum ada aturan aktif yang cocok dengan URL ini.';
   }
@@ -1327,6 +1552,14 @@ el.ruleForm.addEventListener('submit', async (e) => {
     return;
   }
 
+  const draftIssues = getDraftIssues();
+  const blockingErr = draftIssues.find((i) => i.severity === 'error');
+  if (blockingErr) {
+    el.ruleFormError.textContent = blockingErr.title + ': ' + blockingErr.message;
+    el.ruleFormError.hidden = false;
+    return;
+  }
+
   const editId = el.editRuleId.value;
   if (editId) {
     state.rules = state.rules.map((r) =>
@@ -1371,6 +1604,20 @@ el.ruleForm.addEventListener('submit', async (e) => {
   resetRuleForm();
   renderRules();
 });
+
+for (const inputEl of [
+  el.ruleName,
+  el.ruleTarget,
+  el.ruleDomain,
+  el.rulePath,
+  el.rulePathMode,
+  el.ruleTitleKw,
+  el.ruleMatchTags,
+  el.ruleMatchCategory,
+]) {
+  inputEl.addEventListener('input', renderDraftPreview);
+  inputEl.addEventListener('change', renderDraftPreview);
+}
 
 el.cancelEditRuleBtn.addEventListener('click', resetRuleForm);
 el.testerUrl.addEventListener('input', renderLiveTester);

@@ -24,6 +24,7 @@ import {
   undoSortHistory,
 } from './engine/mockChromeBookmarks';
 import { buildSortPlan } from './engine/ruleEngine';
+import { validateRuleset } from './engine/ruleValidator';
 import type {
   ActiveTab,
   BookmarkFolder,
@@ -120,6 +121,11 @@ export default function App() {
         domainAliases: workspace.domainAliases,
       }),
     [workspace.bookmarks, workspace.settings, workspace.domainAliases],
+  );
+
+  const ruleValidation = useMemo(
+    () => validateRuleset(workspace.rules),
+    [workspace.rules],
   );
 
   const handleConfirmSort = (selectedIds: Set<string>) => {
@@ -250,6 +256,31 @@ export default function App() {
     });
   };
 
+  const handleMoveRuleAbove = (ruleId: string, targetRuleId: string) => {
+    setWorkspace((prev) => {
+      const ordered = [...prev.rules].sort((a, b) => a.priority - b.priority);
+      const fromIdx = ordered.findIndex((r) => r.id === ruleId);
+      const targetIdx = ordered.findIndex((r) => r.id === targetRuleId);
+      if (fromIdx < 0 || targetIdx < 0 || fromIdx <= targetIdx) return prev;
+      const [moved] = ordered.splice(fromIdx, 1);
+      ordered.splice(targetIdx, 0, moved);
+      return {
+        ...prev,
+        rules: ordered.map((r, i) => ({ ...r, priority: i + 1 })),
+      };
+    });
+  };
+
+  const handleNormalizePriorities = () => {
+    setWorkspace((prev) => {
+      const ordered = [...prev.rules].sort((a, b) => a.priority - b.priority);
+      return {
+        ...prev,
+        rules: ordered.map((r, i) => ({ ...r, priority: i + 1 })),
+      };
+    });
+  };
+
   const handleResolveDuplicateGroup = (_keepId: string, removeIds: string[]) => {
     const removeSet = new Set(removeIds);
     setWorkspace((prev) => ({
@@ -307,6 +338,7 @@ export default function App() {
         counts={{
           bookmarks: workspace.bookmarks.length,
           rules: workspace.rules.length,
+          ruleIssues: ruleValidation.errorCount + ruleValidation.conflictCount,
           duplicates: duplicateGroups.length,
           pendingMoves: sortPlan.moves.length,
         }}
@@ -375,10 +407,13 @@ export default function App() {
               rules={workspace.rules}
               categories={workspace.categories}
               tags={workspace.tags}
+              validationReport={ruleValidation}
               onAddRule={handleAddRule}
               onToggleRule={handleToggleRule}
               onDeleteRule={handleDeleteRule}
               onMovePriority={handleMovePriority}
+              onMoveRuleAbove={handleMoveRuleAbove}
+              onNormalizePriorities={handleNormalizePriorities}
               onAddCategory={(cat) =>
                 setWorkspace((prev) => ({
                   ...prev,

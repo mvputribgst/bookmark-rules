@@ -16,7 +16,7 @@ export interface ManifestAuditCheck {
 export const CHROME_BRAVE_MANIFEST = {
   manifest_version: 3,
   name: 'Bookmark Rules',
-  version: '1.1.0',
+  version: '1.2.0',
   minimum_chrome_version: '109',
   description:
     'Sortir bookmark otomatis berdasarkan domain, path, tag, dan kategori serta deteksi duplikat lintas domain. 100% lokal tanpa pelacakan.',
@@ -156,10 +156,10 @@ function globMatch(pattern, value) {
   return new RegExp('^' + escaped + '$').test(value.toLowerCase());
 }
 
-export function matchRule(bookmark, rules) {
-  if (!bookmark || !bookmark.url || !Array.isArray(rules)) return null;
+export function matchAllRules(bookmark, rules) {
+  if (!bookmark || !bookmark.url || !Array.isArray(rules)) return [];
   const parsed = parseUrl(bookmark.url);
-  if (!parsed) return null;
+  if (!parsed) return [];
 
   const bmTags = new Set(
     Array.isArray(bookmark.tags) ? bookmark.tags.map((t) => String(t).toLowerCase()) : []
@@ -170,6 +170,7 @@ export function matchRule(bookmark, rules) {
     .filter((r) => r && r.enabled)
     .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
 
+  const matches = [];
   for (const rule of ordered) {
     const ruleTags = Array.isArray(rule.matchTags)
       ? rule.matchTags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
@@ -224,9 +225,14 @@ export function matchRule(bookmark, rules) {
       continue;
     }
 
-    return rule;
+    matches.push(rule);
   }
-  return null;
+  return matches;
+}
+
+export function matchRule(bookmark, rules) {
+  const all = matchAllRules(bookmark, rules);
+  return all.length > 0 ? all[0] : null;
 }
 
 export function findDuplicateGroups(
@@ -309,6 +315,365 @@ export function findDuplicateGroups(
   }
 
   return groups;
+}
+
+const VALID_DOMAIN_TOKEN_RE =
+  /^(\\*\\.)?[a-z0-9*]([a-z0-9*-]*[a-z0-9*])?(\\.[a-z0-9*]([a-z0-9*-]*[a-z0-9*])?)+$/i;
+
+function normFolderPath(raw) {
+  return String(raw || '').split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
+}
+
+function splitDomains(raw) {
+  return String(raw || '').split(',').map((p) => p.trim().toLowerCase().replace(/^www\\./, '')).filter(Boolean);
+}
+
+function splitKws(raw) {
+  return String(raw || '').split(',').map((k) => k.trim().toLowerCase()).filter(Boolean);
+}
+
+function normTags(arr) {
+  return Array.from(new Set((Array.isArray(arr) ? arr : []).map((t) => String(t).trim().replace(/^#/, '').toLowerCase()).filter(Boolean)));
+}
+
+function hasAnyCond(r) {
+  return Boolean(
+    (r.domainPattern && r.domainPattern.trim()) ||
+    (r.pathPattern && r.pathPattern.trim()) ||
+    (r.titleKeyword && r.titleKeyword.trim()) ||
+    normTags(r.matchTags).length > 0 ||
+    (r.matchCategory && r.matchCategory.trim())
+  );
+}
+
+function singleDomainSubsumes(a, b) {
+  const aWild = a.includes('*');
+  const bWild = b.includes('*');
+  const aSub = a.startsWith('*.') && !a.slice(2).includes('*');
+  const bSub = b.startsWith('*.') && !b.slice(2).includes('*');
+  const aBase = aSub ? a.slice(2) : a;
+  const bBase = bSub ? b.slice(2) : b;
+  if ((!aWild || aSub) && (!bWild || bSub)) return bBase === aBase || bBase.endsWith('.' + aBase);
+  if (aWild && !bWild) return globMatch(a, b);
+  return a === b;
+}
+
+function domainSubsumes(patA, patB) {
+  const tA = splitDomains(patA);
+  const tB = splitDomains(patB);
+  if (tA.length === 0) return true;
+  if (tB.length === 0) return false;
+  return tB.every((b) => tA.some((a) => singleDomainSubsumes(a, b)));
+}
+
+function domainOverlaps(patA, patB) {
+  const tA = splitDomains(patA);
+  const tB = splitDomains(patB);
+  if (tA.length === 0 || tB.length === 0) return true;
+  return tA.some((a) => tB.some((b) => singleDomainSubsumes(a, b) || singleDomainSubsumes(b, a)));
+}
+
+function matchPathVal(pathname, pat, mode) {
+  const p = String(pat || '').trim().toLowerCase();
+  if (!p) return true;
+  const norm = String(pathname || '').toLowerCase();
+  const m = mode || 'contains';
+  if (m === 'exact') return norm === (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p);
+  if (m === 'prefix') {
+    const pref = p.startsWith('/') ? p : '/' + p;
+    return norm === pref || norm.startsWith(pref);
+  }
+  if (m === 'glob') {
+    const pref = p.startsWith('/') ? p : '/' + p;
+    return globMatch(pref, norm);
+  }
+  return norm.includes(p);
+}
+
+function pathSubsumes(patA, modeA, patB, modeB) {
+  const a = String(patA || '').trim().toLowerCase();
+  const b = String(patB || '').trim().toLowerCase();
+  if (!a) return true;
+  if (!b) return false;
+  const mA = modeA || 'contains';
+  const mB = modeB || 'contains';
+  if (mA === mB && a === b) return true;
+  const aPref = a.startsWith('/') ? a : '/' + a;
+  const bPref = b.startsWith('/') ? b : '/' + b;
+  const bExact = b.length > 1 && b.endsWith('/') ? b.slice(0, -1) : b;
+  if (mA === 'contains') {
+    if (mB === 'contains' || mB === 'prefix' || mB === 'exact') return b.includes(a) || bPref.includes(a);
+    if (mB === 'glob') return b.split('*').some((seg) => seg.length > 0 && seg.includes(a));
+  }
+  if (mA === 'prefix') {
+    if (mB === 'prefix' || mB === 'exact') return bPref === aPref || bPref.startsWith(aPref);
+    if (mB === 'glob') return (bPref.split('*')[0] || '').startsWith(aPref);
+  }
+  if (mA === 'glob') {
+    if (aPref === '/*' || a === '*') return true;
+    if (mB === 'exact') return matchPathVal(bExact, a, 'glob');
+    if (mB === 'prefix' && aPref.endsWith('/*')) return bPref.startsWith(aPref.slice(0, -1));
+  }
+  return false;
+}
+
+function pathOverlaps(patA, modeA, patB, modeB) {
+  const a = String(patA || '').trim().toLowerCase();
+  const b = String(patB || '').trim().toLowerCase();
+  if (!a || !b) return true;
+  const mA = modeA || 'contains';
+  const mB = modeB || 'contains';
+  if (pathSubsumes(a, mA, b, mB) || pathSubsumes(b, mB, a, mA)) return true;
+  const aPref = a.startsWith('/') ? a : '/' + a;
+  const bPref = b.startsWith('/') ? b : '/' + b;
+  const aExact = a.length > 1 && a.endsWith('/') ? a.slice(0, -1) : a;
+  const bExact = b.length > 1 && b.endsWith('/') ? b.slice(0, -1) : b;
+  if (mA === 'exact') return matchPathVal(aExact, b, mB);
+  if (mB === 'exact') return matchPathVal(bExact, a, mA);
+  if (mA === 'prefix' && mB === 'prefix') return aPref.startsWith(bPref) || bPref.startsWith(aPref);
+  if (mA === 'glob' && mB === 'prefix') return matchPathVal(bPref, a, 'glob') || matchPathVal(bPref.replace(/\\/$/, '') + '/x', a, 'glob');
+  if (mB === 'glob' && mA === 'prefix') return matchPathVal(aPref, b, 'glob') || matchPathVal(aPref.replace(/\\/$/, '') + '/x', b, 'glob');
+  return false;
+}
+
+function ruleSubsumes(a, b) {
+  const kA = splitKws(a.titleKeyword);
+  const kB = splitKws(b.titleKeyword);
+  const titleSub = kA.length === 0 ? true : kB.length === 0 ? false : kB.every((kb) => kA.some((ka) => kb.includes(ka)));
+  const tA = normTags(a.matchTags);
+  const tB = normTags(b.matchTags);
+  const setA = new Set(tA);
+  const tagsSub = tA.length === 0 ? true : tB.length === 0 ? false : tB.every((t) => setA.has(t));
+  const cA = String(a.matchCategory || '').trim().toLowerCase();
+  const cB = String(b.matchCategory || '').trim().toLowerCase();
+  const catSub = !cA ? true : !cB ? false : cA === cB;
+  return domainSubsumes(a.domainPattern, b.domainPattern) &&
+    pathSubsumes(a.pathPattern, a.pathMatchType, b.pathPattern, b.pathMatchType) &&
+    titleSub && tagsSub && catSub;
+}
+
+function rulesOverlap(a, b) {
+  const kA = splitKws(a.titleKeyword);
+  const kB = splitKws(b.titleKeyword);
+  const titleOv = kA.length === 0 || kB.length === 0 || kA.some((ka) => kB.some((kb) => ka.includes(kb) || kb.includes(ka)));
+  const tA = normTags(a.matchTags);
+  const tB = normTags(b.matchTags);
+  const setA = new Set(tA);
+  const tagsOv = tA.length === 0 || tB.length === 0 || tB.some((t) => setA.has(t));
+  const cA = String(a.matchCategory || '').trim().toLowerCase();
+  const cB = String(b.matchCategory || '').trim().toLowerCase();
+  const catOv = !cA || !cB || cA === cB;
+  return domainOverlaps(a.domainPattern, b.domainPattern) &&
+    pathOverlaps(a.pathPattern, a.pathMatchType, b.pathPattern, b.pathMatchType) &&
+    titleOv && tagsOv && catOv;
+}
+
+function rulesExplicitlyCompete(a, b) {
+  return Boolean(
+    (a.domainPattern && a.domainPattern.trim() && b.domainPattern && b.domainPattern.trim()) ||
+    (a.pathPattern && a.pathPattern.trim() && b.pathPattern && b.pathPattern.trim()) ||
+    (a.titleKeyword && a.titleKeyword.trim() && b.titleKeyword && b.titleKeyword.trim()) ||
+    (normTags(a.matchTags).length > 0 && normTags(b.matchTags).length > 0) ||
+    (a.matchCategory && a.matchCategory.trim() && b.matchCategory && b.matchCategory.trim())
+  );
+}
+
+export function validateRuleset(rules) {
+  const ordered = [...(Array.isArray(rules) ? rules : [])].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const issues = [];
+
+  for (const rule of ordered) {
+    const label = (rule.name || '').trim() || 'Aturan Tanpa Nama';
+    if (!(rule.name || '').trim()) {
+      issues.push({
+        id: rule.id + ':missing_name', code: 'missing_name', severity: 'error',
+        ruleId: rule.id, ruleName: label, title: 'Nama aturan kosong',
+        message: 'Aturan wajib memiliki nama.', suggestion: 'Isi nama aturan.',
+      });
+    }
+    if (!normFolderPath(rule.targetFolderPath)) {
+      issues.push({
+        id: rule.id + ':missing_target', code: 'missing_target', severity: 'error',
+        ruleId: rule.id, ruleName: label, title: 'Folder tujuan kosong',
+        message: 'Folder tujuan tidak boleh kosong.', suggestion: 'Isi folder tujuan.',
+      });
+    }
+    if (!hasAnyCond(rule)) {
+      issues.push({
+        id: rule.id + ':empty_conditions', code: 'empty_conditions', severity: 'error',
+        ruleId: rule.id, ruleName: label, title: 'Tidak ada kondisi pencocokan',
+        message: 'Aturan tanpa kondisi tidak akan pernah dijalankan.', suggestion: 'Tambahkan minimal satu kondisi atau nonaktifkan.',
+        suggestedAction: 'disable_rule',
+      });
+    }
+    if (rule.domainPattern && rule.domainPattern.trim()) {
+      for (const token of rule.domainPattern.split(',').map((t) => t.trim()).filter(Boolean)) {
+        if (/:\\/\\//.test(token) || token.includes('/') || /\\s/.test(token)) {
+          issues.push({
+            id: rule.id + ':invalid_domain_protocol', code: 'invalid_domain_pattern', severity: 'error',
+            ruleId: rule.id, ruleName: label, title: 'Format domain tidak valid',
+            message: 'Pola domain "' + token + '" tidak boleh mengandung protokol (https://), path (/), atau spasi.',
+            suggestion: 'Tulis nama domain saja (contoh: github.com) dan pindahkan path ke kolom Pola Path.',
+          });
+          break;
+        }
+        const cleaned = token.toLowerCase().replace(/^www\\./, '');
+        if ((cleaned !== 'localhost' && !VALID_DOMAIN_TOKEN_RE.test(cleaned)) || cleaned === '*' || cleaned === '*.') {
+          issues.push({
+            id: rule.id + ':invalid_domain_syntax', code: 'invalid_domain_pattern', severity: 'error',
+            ruleId: rule.id, ruleName: label, title: 'Pola domain tidak valid',
+            message: 'Pola domain "' + token + '" bukan hostname atau wildcard yang valid.',
+            suggestion: 'Gunakan format seperti "github.com" atau "*.gitlab.com".',
+          });
+          break;
+        }
+      }
+    }
+    if (rule.pathPattern && rule.pathPattern.trim()) {
+      const p = rule.pathPattern.trim();
+      const mode = rule.pathMatchType || 'contains';
+      if (/^https?:\\/\\//i.test(p)) {
+        issues.push({
+          id: rule.id + ':invalid_path_url', code: 'invalid_path_pattern', severity: 'error',
+          ruleId: rule.id, ruleName: label, title: 'Pola path mengandung URL penuh',
+          message: 'Kolom Pola Path berisi "' + p + '". Tulis bagian path setelah domain saja.',
+          suggestion: 'Contoh: /docs atau /pull.',
+        });
+      } else if ((mode === 'prefix' || mode === 'exact') && p.includes('*')) {
+        issues.push({
+          id: rule.id + ':path_wildcard_mode', code: 'invalid_path_pattern', severity: 'warning',
+          ruleId: rule.id, ruleName: label, title: 'Wildcard (*) pada mode path non-glob',
+          message: 'Pola "' + p + '" memakai "*" pada mode "' + mode + '".',
+          suggestion: 'Ubah Mode Path ke "Wildcard (glob *)".',
+        });
+      } else if (mode === 'glob' && !p.includes('*')) {
+        issues.push({
+          id: rule.id + ':path_glob_no_star', code: 'invalid_path_pattern', severity: 'warning',
+          ruleId: rule.id, ruleName: label, title: 'Mode glob tanpa wildcard (*)',
+          message: 'Mode "glob" dipilih pada "' + p + '" tanpa tanda "*".',
+          suggestion: 'Tambahkan "*" atau gunakan mode prefix/exact.',
+        });
+      }
+    }
+    if (rule.enabled && !(rule.domainPattern || '').trim() && !(rule.titleKeyword || '').trim() && normTags(rule.matchTags).length === 0 && !(rule.matchCategory || '').trim()) {
+      const p = (rule.pathPattern || '').trim();
+      if (p === '/' || p === '/*' || p === '*') {
+        issues.push({
+          id: rule.id + ':overly_broad', code: 'overly_broad_rule', severity: 'warning',
+          ruleId: rule.id, ruleName: label, title: 'Aturan terlalu luas (catch-all)',
+          message: 'Pola path "' + p + '" tanpa batasan lain akan menangkap hampir semua bookmark.',
+          suggestion: 'Persempit kondisi atau letakkan di prioritas paling bawah.',
+        });
+      }
+    }
+  }
+
+  const prioMap = new Map();
+  for (const r of ordered) {
+    if (!r.enabled) continue;
+    const list = prioMap.get(r.priority) || [];
+    list.push(r);
+    prioMap.set(r.priority, list);
+  }
+  for (const [prio, list] of prioMap.entries()) {
+    if (list.length > 1) {
+      for (let i = 1; i < list.length; i++) {
+        issues.push({
+          id: list[i].id + ':dup_prio:' + prio, code: 'duplicate_priority', severity: 'warning',
+          ruleId: list[i].id, ruleName: list[i].name, relatedRuleId: list[0].id, relatedRuleName: list[0].name,
+          title: 'Nomor prioritas ganda',
+          message: 'Prioritas ' + prio + ' sama dengan aturan "' + list[0].name + '".',
+          suggestion: 'Rapikan urutan prioritas.', suggestedAction: 'fix_priority',
+        });
+      }
+    }
+  }
+
+  const active = ordered.filter((r) => r.enabled && hasAnyCond(r));
+  const rankById = new Map(ordered.map((r, idx) => [r.id, idx + 1]));
+
+  for (let i = 0; i < active.length; i++) {
+    const higher = active[i];
+    const higherRank = rankById.get(higher.id) || (i + 1);
+    const hTarget = normFolderPath(higher.targetFolderPath).toLowerCase();
+    for (let j = i + 1; j < active.length; j++) {
+      const lower = active[j];
+      const lTarget = normFolderPath(lower.targetFolderPath).toLowerCase();
+      const sameTarget = hTarget !== '' && hTarget === lTarget;
+      const hCoversL = ruleSubsumes(higher, lower);
+      const lCoversH = ruleSubsumes(lower, higher);
+
+      if (hCoversL && lCoversH) {
+        if (!sameTarget) {
+          issues.push({
+            id: lower.id + ':contradictory:' + higher.id, code: 'contradictory_duplicate', severity: 'conflict',
+            ruleId: lower.id, ruleName: lower.name, relatedRuleId: higher.id, relatedRuleName: higher.name,
+            title: 'Konflik kondisi identik beda folder',
+            message: 'Kondisi identik dengan #' + higherRank + ' "' + higher.name + '" (' + higher.targetFolderPath + '), sehingga aturan ini tidak akan pernah terpilih.',
+            suggestion: 'Nonaktifkan salah satu aturan atau ubah kondisinya.', suggestedAction: 'disable_rule',
+          });
+        } else {
+          issues.push({
+            id: lower.id + ':redundant:' + higher.id, code: 'redundant_duplicate', severity: 'warning',
+            ruleId: lower.id, ruleName: lower.name, relatedRuleId: higher.id, relatedRuleName: higher.name,
+            title: 'Aturan duplikat (redundan)',
+            message: 'Kondisi dan folder tujuan identik dengan #' + higherRank + ' "' + higher.name + '".',
+            suggestion: 'Nonaktifkan atau hapus aturan duplikat.', suggestedAction: 'disable_rule',
+          });
+        }
+        continue;
+      }
+      if (hCoversL) {
+        issues.push({
+          id: lower.id + ':shadowed:' + higher.id, code: 'shadowed_rule', severity: 'conflict',
+          ruleId: lower.id, ruleName: lower.name, relatedRuleId: higher.id, relatedRuleName: higher.name,
+          title: 'Tertutup oleh aturan #' + higherRank,
+          message: 'Aturan #' + higherRank + ' "' + higher.name + '" lebih luas dan berprioritas lebih tinggi sehingga aturan ini tidak pernah berjalan.',
+          suggestion: 'Naikkan aturan ini di atas #' + higherRank + '.', suggestedAction: 'move_above_related',
+        });
+        continue;
+      }
+      if (lCoversH) continue;
+      if (!sameTarget && rulesExplicitlyCompete(higher, lower) && rulesOverlap(higher, lower)) {
+        issues.push({
+          id: lower.id + ':overlap:' + higher.id, code: 'overlapping_conflict', severity: 'conflict',
+          ruleId: lower.id, ruleName: lower.name, relatedRuleId: higher.id, relatedRuleName: higher.name,
+          title: 'Konflik tumpang tindih dengan #' + higherRank,
+          message: 'Dapat cocok pada bookmark yang sama dengan #' + higherRank + ' "' + higher.name + '" (' + higher.targetFolderPath + '), tetapi folder tujuan berbeda.',
+          suggestion: 'Persempit kondisi atau naikkan prioritas jika aturan ini seharusnya menang.',
+          suggestedAction: 'move_above_related',
+        });
+      }
+    }
+  }
+
+  const issuesByRuleId = {};
+  let errorCount = 0;
+  let conflictCount = 0;
+  let warningCount = 0;
+  for (const iss of issues) {
+    if (iss.severity === 'error') errorCount++;
+    else if (iss.severity === 'conflict') conflictCount++;
+    else warningCount++;
+    if (!issuesByRuleId[iss.ruleId]) issuesByRuleId[iss.ruleId] = [];
+    issuesByRuleId[iss.ruleId].push(iss);
+  }
+  return {
+    isHealthy: errorCount === 0 && conflictCount === 0 && warningCount === 0,
+    errorCount,
+    conflictCount,
+    warningCount,
+    issues,
+    issuesByRuleId,
+  };
+}
+
+export function validateDraftRule(draft, existingRules) {
+  const withoutSelf = (Array.isArray(existingRules) ? existingRules : []).filter((r) => r.id !== draft.id);
+  const maxPrio = withoutSelf.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+  const candidate = { ...draft, priority: draft.priority > 0 ? draft.priority : maxPrio + 1 };
+  const report = validateRuleset([...withoutSelf, candidate]);
+  return report.issues.filter((iss) => iss.ruleId === candidate.id || iss.relatedRuleId === candidate.id);
 }
 `;
 }
@@ -669,7 +1034,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findDuplicateGroups, matchRule, parseUrl } from '../rules-engine.js';
+import { findDuplicateGroups, matchAllRules, matchRule, parseUrl, validateRuleset } from '../rules-engine.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let passed = 0;
@@ -724,6 +1089,18 @@ runCheck('rules-engine.js mendeteksi duplikat path lintas domain & migrasi domai
   ];
   const groups = findDuplicateGroups(bookmarks, [{ fromDomain: 'twitter.com', toDomain: 'x.com' }], 2);
   assert.equal(groups.length, 1);
+});
+
+runCheck('rules-engine.js memvalidasi pola aturan dan mendeteksi konflik shadowing/duplikat', () => {
+  const broad = { id: 'a', name: 'Semua GitHub', enabled: true, priority: 1, domainPattern: 'github.com', targetFolderPath: 'Dev' };
+  const spec = { id: 'b', name: 'GitHub PR', enabled: true, priority: 2, domainPattern: 'github.com', pathPattern: '/pull', targetFolderPath: 'Dev / PR' };
+  const bad = { id: 'c', name: 'Domain Salah', enabled: true, priority: 3, domainPattern: 'https://github.com/org', targetFolderPath: 'Dev' };
+  const rep = validateRuleset([broad, spec, bad]);
+  assert.ok(rep.issues.some((i) => i.code === 'shadowed_rule' && i.ruleId === 'b'));
+  assert.ok(rep.issues.some((i) => i.code === 'invalid_domain_pattern' && i.ruleId === 'c'));
+  const fixed = validateRuleset([{ ...spec, priority: 1 }, { ...broad, priority: 2 }]);
+  assert.equal(fixed.conflictCount, 0);
+  assert.equal(matchAllRules({ title: 'PR', url: 'https://github.com/a/b/pull/1' }, [broad, spec]).length, 2);
 });
 
 console.log('\\nSemua ' + passed + ' pengujian mandiri ekstensi Chrome/Brave LULUS.');

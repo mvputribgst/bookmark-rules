@@ -31,6 +31,7 @@ import {
   serializeRulesExport,
   validateAndParseRulesImport,
 } from './ruleEngine';
+import { validateRuleset } from './ruleValidator';
 import { normalizePathForCrossDomain, parseAndNormalizeUrl } from './urlNormalizer';
 
 function assertCond(condition: boolean, message: string): void {
@@ -212,6 +213,91 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       assertCond(
         findMatchingRule(SEED_BOOKMARKS[0], [emptyConditionRule]) === null,
         'Aturan tanpa kondisi tidak boleh menangkap semua bookmark',
+      );
+    },
+  },
+  {
+    id: 'rule-validator-syntax',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Validasi otomatis menolak domain berprotokol (https://) & pola glob pada mode non-glob',
+    run: () => {
+      const report = validateRuleset([
+        {
+          ...SEED_RULES[0],
+          id: 'r-bad-dom',
+          domainPattern: 'https://github.com/org',
+        },
+        {
+          ...SEED_RULES[1],
+          id: 'r-bad-glob',
+          pathPattern: '/docs/*',
+          pathMatchType: 'prefix',
+        },
+      ]);
+      assertCond(report.errorCount >= 1, 'Domain dengan https:// harus menghasilkan error');
+      assertCond(report.warningCount >= 1, 'Wildcard * di mode prefix harus menghasilkan peringatan');
+    },
+  },
+  {
+    id: 'rule-validator-shadowing-conflict',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Deteksi konflik otomatis menangkap aturan tertutup (shadowed) dan selesai saat prioritas dibalik',
+    run: () => {
+      const broad: SortRule = {
+        ...SEED_RULES[0],
+        id: 'r-broad',
+        name: 'Semua GitHub',
+        priority: 1,
+        domainPattern: 'github.com',
+        pathPattern: '',
+        targetFolderPath: 'Pengembangan / GitHub',
+      };
+      const specific: SortRule = {
+        ...SEED_RULES[0],
+        id: 'r-spec',
+        name: 'GitHub PR',
+        priority: 2,
+        domainPattern: 'github.com',
+        pathPattern: '/pull',
+        targetFolderPath: 'Pengembangan / Pull Request',
+      };
+      const conflictReport = validateRuleset([broad, specific]);
+      assertCond(
+        conflictReport.issues.some((i) => i.code === 'shadowed_rule'),
+        'Aturan spesifik di bawah aturan luas harus terdeteksi shadowed_rule',
+      );
+      const fixedReport = validateRuleset([
+        { ...specific, priority: 1 },
+        { ...broad, priority: 2 },
+      ]);
+      assertCond(fixedReport.conflictCount === 0, 'Membalik prioritas harus menyelesaikan konflik');
+    },
+  },
+  {
+    id: 'rule-validator-contradictory-and-overlap',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Deteksi konflik menangkap kondisi identik beda folder & tumpang tindih domain',
+    run: () => {
+      const r1: SortRule = {
+        ...SEED_RULES[0],
+        id: 'r-dup-1',
+        priority: 1,
+        domainPattern: 'figma.com',
+        pathPattern: '/design',
+        targetFolderPath: 'Desain UI',
+      };
+      const r2: SortRule = {
+        ...SEED_RULES[0],
+        id: 'r-dup-2',
+        priority: 2,
+        domainPattern: 'www.figma.com',
+        pathPattern: '/design',
+        targetFolderPath: 'Arsip',
+      };
+      const report = validateRuleset([r1, r2]);
+      assertCond(
+        report.issues.some((i) => i.code === 'contradictory_duplicate'),
+        'Kondisi identik dengan folder berbeda harus terdeteksi konflik',
       );
     },
   },

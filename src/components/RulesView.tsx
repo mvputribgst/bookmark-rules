@@ -1,28 +1,54 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { findMatchingRule, normalizeFolderPath } from '../engine/ruleEngine';
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Plus,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import { normalizeFolderPath } from '../engine/ruleEngine';
+import {
+  findAllMatchingRules,
+  validateDraftRule,
+  type RuleValidationIssue,
+  type RuleValidationReport,
+} from '../engine/ruleValidator';
 import type { RuleMatchType, SortRule } from '../types/bookmark';
 
 interface RulesViewProps {
   rules: SortRule[];
   categories: string[];
   tags: string[];
+  validationReport: RuleValidationReport;
   onAddRule: (rule: Omit<SortRule, 'id' | 'priority'>) => void;
   onToggleRule: (id: string) => void;
   onDeleteRule: (id: string) => void;
   onMovePriority: (id: string, direction: 'up' | 'down') => void;
+  onMoveRuleAbove: (ruleId: string, targetRuleId: string) => void;
+  onNormalizePriorities: () => void;
   onAddCategory: (category: string) => void;
   onAddTag: (tag: string) => void;
 }
+
+const SEVERITY_LABEL: Record<RuleValidationIssue['severity'], string> = {
+  error: 'Error',
+  conflict: 'Konflik',
+  warning: 'Peringatan',
+};
 
 export function RulesView({
   rules,
   categories,
   tags,
+  validationReport,
   onAddRule,
   onToggleRule,
   onDeleteRule,
   onMovePriority,
+  onMoveRuleAbove,
+  onNormalizePriorities,
   onAddCategory,
   onAddTag,
 }: RulesViewProps) {
@@ -48,20 +74,95 @@ export function RulesView({
   const [testTitle, setTestTitle] = useState('Pull Request Fitur Baru');
   const [testTag, setTestTag] = useState('');
 
-  const orderedRules = [...rules].sort((a, b) => a.priority - b.priority);
-
-  const liveTestMatch = findMatchingRule(
-    {
-      id: 'live-test',
-      title: testTitle,
-      url: testUrl,
-      folderId: 'folder-inbox',
-      tags: testTag ? [testTag.replace(/^#/, '').trim().toLowerCase()] : [],
-      category: '',
-      dateAdded: Date.now(),
-    },
-    orderedRules,
+  const orderedRules = useMemo(
+    () => [...rules].sort((a, b) => a.priority - b.priority),
+    [rules],
   );
+
+  // Live automatic validation for the rule currently being typed
+  const parsedDraftMatchTags = useMemo(
+    () =>
+      matchTagsInput
+        .split(',')
+        .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+        .filter(Boolean),
+    [matchTagsInput],
+  );
+
+  const hasTypedAnyCondition = Boolean(
+    domainPattern.trim() ||
+      pathPattern.trim() ||
+      titleKeyword.trim() ||
+      parsedDraftMatchTags.length > 0 ||
+      matchCategory.trim(),
+  );
+
+  const liveDraftIssues = useMemo(() => {
+    if (!hasTypedAnyCondition) return [];
+    const draftRule: SortRule = {
+      id: '__draft__',
+      name: name.trim() || 'Aturan Baru',
+      enabled: true,
+      priority: orderedRules.length + 1,
+      domainPattern: domainPattern.trim(),
+      pathPattern: pathPattern.trim(),
+      pathMatchType,
+      titleKeyword: titleKeyword.trim(),
+      matchTags: parsedDraftMatchTags,
+      matchCategory: matchCategory.trim(),
+      targetFolderPath: normalizeFolderPath(targetFolderPath) || 'Folder Baru',
+      assignTags: [],
+      assignCategory: assignCategory.trim(),
+    };
+    return validateDraftRule(draftRule, orderedRules).filter(
+      (issue) => issue.code !== 'missing_name' && issue.code !== 'missing_target',
+    );
+  }, [
+    hasTypedAnyCondition,
+    name,
+    orderedRules,
+    domainPattern,
+    pathPattern,
+    pathMatchType,
+    titleKeyword,
+    parsedDraftMatchTags,
+    matchCategory,
+    targetFolderPath,
+    assignCategory,
+  ]);
+
+  const liveTestMatches = useMemo(
+    () =>
+      findAllMatchingRules(
+        {
+          id: 'live-test',
+          title: testTitle,
+          url: testUrl,
+          folderId: 'folder-inbox',
+          tags: testTag ? [testTag.replace(/^#/, '').trim().toLowerCase()] : [],
+          category: '',
+          dateAdded: Date.now(),
+        },
+        orderedRules,
+      ),
+    [testTitle, testUrl, testTag, orderedRules],
+  );
+
+  const liveTestMatch = liveTestMatches[0] ?? null;
+  const shadowedTestMatches = liveTestMatches.slice(1);
+
+  const handleQuickFix = (issue: RuleValidationIssue) => {
+    if (issue.suggestedAction === 'move_above_related' && issue.relatedRuleId) {
+      onMoveRuleAbove(issue.ruleId, issue.relatedRuleId);
+      setFormNotice(`Prioritas "${issue.ruleName}" dinaikkan untuk menyelesaikan konflik.`);
+    } else if (issue.suggestedAction === 'disable_rule') {
+      onToggleRule(issue.ruleId);
+      setFormNotice(`Aturan "${issue.ruleName}" dinonaktifkan.`);
+    } else if (issue.suggestedAction === 'fix_priority') {
+      onNormalizePriorities();
+      setFormNotice('Nomor prioritas aturan berhasil dirapikan secara berurutan.');
+    }
+  };
 
   const handleSubmitRule = (e: FormEvent) => {
     e.preventDefault();
@@ -77,23 +178,16 @@ export function RulesView({
       return;
     }
 
-    const matchTags = matchTagsInput
-      .split(',')
-      .map((t) => t.trim().replace(/^#/, '').toLowerCase())
-      .filter(Boolean);
-
-    const hasCondition = Boolean(
-      domainPattern.trim() ||
-        pathPattern.trim() ||
-        titleKeyword.trim() ||
-        matchTags.length > 0 ||
-        matchCategory.trim(),
-    );
-
-    if (!hasCondition) {
+    if (!hasTypedAnyCondition) {
       setFormError(
         'Isi minimal satu kondisi pencocokan (Domain, Path, Kata Kunci Judul, Tag, atau Kategori).',
       );
+      return;
+    }
+
+    const blockingSyntaxError = liveDraftIssues.find((issue) => issue.severity === 'error');
+    if (blockingSyntaxError) {
+      setFormError(`${blockingSyntaxError.title}: ${blockingSyntaxError.message}`);
       return;
     }
 
@@ -102,6 +196,8 @@ export function RulesView({
       .map((t) => t.trim().replace(/^#/, '').toLowerCase())
       .filter(Boolean);
 
+    const draftConflicts = liveDraftIssues.filter((i) => i.severity === 'conflict').length;
+
     onAddRule({
       name: name.trim(),
       enabled: true,
@@ -109,7 +205,7 @@ export function RulesView({
       pathPattern: pathPattern.trim(),
       pathMatchType,
       titleKeyword: titleKeyword.trim(),
-      matchTags,
+      matchTags: parsedDraftMatchTags,
       matchCategory: matchCategory.trim(),
       targetFolderPath: cleanTarget,
       assignTags,
@@ -126,7 +222,11 @@ export function RulesView({
     setAssignTagsInput('');
     setAssignCategory('');
     setFormError(null);
-    setFormNotice(`Aturan "${name.trim()}" ditambahkan ke daftar prioritas.`);
+    setFormNotice(
+      draftConflicts > 0
+        ? `Aturan "${name.trim()}" disimpan dengan ${draftConflicts} konflik terdeteksi. Lihat panel Validasi Otomatis di atas untuk menyesuaikannya.`
+        : `Aturan "${name.trim()}" lulus validasi dan ditambahkan ke daftar prioritas.`,
+    );
   };
 
   const handleCreateCategory = (e: FormEvent) => {
@@ -146,6 +246,105 @@ export function RulesView({
 
   return (
     <div className="space-y-6">
+      {/* Automatic Rule Validation & Conflict Detection Summary */}
+      <section
+        aria-label="Validasi otomatis dan deteksi konflik aturan"
+        className={`rounded-lg border overflow-hidden ${
+          validationReport.isHealthy
+            ? 'bg-white border-slate-200'
+            : validationReport.errorCount > 0
+              ? 'bg-white border-red-200'
+              : 'bg-white border-amber-200'
+        }`}
+      >
+        <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            {validationReport.isHealthy ? (
+              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+            ) : validationReport.errorCount > 0 ? (
+              <ShieldAlert className="h-5 w-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            )}
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900">
+                {validationReport.isHealthy
+                  ? 'Validasi Otomatis: Semua Aturan Valid & Bebas Konflik'
+                  : 'Validasi Otomatis: Ditemukan Masalah atau Konflik Aturan'}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                {validationReport.isHealthy
+                  ? `Memeriksa ${rules.length} aturan secara real-time — pola domain, path, dan urutan prioritas sudah bersih.`
+                  : 'Aturan diperiksa otomatis setiap kali Anda mengubah, menambah, atau mengatur prioritas.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs font-mono tabular-nums shrink-0">
+            <span className={validationReport.errorCount > 0 ? 'text-red-700 font-semibold' : 'text-slate-500'}>
+              {validationReport.errorCount} Error
+            </span>
+            <span className={validationReport.conflictCount > 0 ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
+              {validationReport.conflictCount} Konflik
+            </span>
+            <span className={validationReport.warningCount > 0 ? 'text-slate-800 font-semibold' : 'text-slate-500'}>
+              {validationReport.warningCount} Peringatan
+            </span>
+          </div>
+        </div>
+
+        {!validationReport.isHealthy && (
+          <div className="border-t border-slate-200 divide-y divide-slate-200 bg-slate-50/60">
+            {validationReport.issues.map((issue) => (
+              <div
+                key={issue.id}
+                className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className={`font-semibold uppercase tracking-wide ${
+                        issue.severity === 'error'
+                          ? 'text-red-700'
+                          : issue.severity === 'conflict'
+                            ? 'text-amber-700'
+                            : 'text-slate-700'
+                      }`}
+                    >
+                      {SEVERITY_LABEL[issue.severity]}
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-semibold text-slate-900">{issue.ruleName}</span>
+                    <span className="text-slate-400">—</span>
+                    <span className="font-medium text-slate-800">{issue.title}</span>
+                  </div>
+                  <p className="text-xs text-slate-600">{issue.message}</p>
+                  <p className="text-xs text-slate-500">Saran: {issue.suggestion}</p>
+                </div>
+
+                {issue.suggestedAction && (
+                  <div className="shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickFix(issue)}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 whitespace-nowrap"
+                    >
+                      {issue.suggestedAction === 'move_above_related'
+                        ? 'Naikkan di Atas Aturan Konflik'
+                        : issue.suggestedAction === 'fix_priority'
+                          ? 'Rapikan Prioritas'
+                          : 'Nonaktifkan Aturan'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Rules Priority Table */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -177,11 +376,21 @@ export function RulesView({
                 conditions.push(`Tag: ${rule.matchTags.map((t) => `#${t}`).join(', ')}`);
               if (rule.matchCategory) conditions.push(`Kategori: ${rule.matchCategory}`);
 
+              const ruleIssues = validationReport.issuesByRuleId[rule.id] ?? [];
+              const hasError = ruleIssues.some((i) => i.severity === 'error');
+              const hasConflict = ruleIssues.some((i) => i.severity === 'conflict');
+
               return (
                 <div
                   key={rule.id}
                   className={`px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                    rule.enabled ? 'bg-white' : 'bg-slate-50/70 opacity-75'
+                    hasError
+                      ? 'border-l-2 border-l-red-500 bg-red-50/20'
+                      : hasConflict
+                        ? 'border-l-2 border-l-amber-500 bg-amber-50/20'
+                        : rule.enabled
+                          ? 'bg-white'
+                          : 'bg-slate-50/70 opacity-75'
                   }`}
                 >
                   <div className="flex items-start gap-3.5 min-w-0">
@@ -189,16 +398,26 @@ export function RulesView({
                       #{index + 1}
                     </span>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <h3 className="text-sm font-semibold text-slate-900 truncate">
                           {rule.name}
                         </h3>
                         {!rule.enabled && (
                           <span className="text-xs text-slate-500 font-medium">Nonaktif</span>
                         )}
+                        {hasError && (
+                          <span className="text-xs font-semibold text-red-700">
+                            · Perlu Perbaikan
+                          </span>
+                        )}
+                        {!hasError && hasConflict && (
+                          <span className="text-xs font-semibold text-amber-700">
+                            · Konflik Terdeteksi
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 font-mono text-xs text-slate-600 break-words">
-                        {conditions.join(' · ')}
+                        {conditions.join(' · ') || 'Tanpa kondisi pencocokan'}
                       </p>
                       <p className="mt-1 text-xs text-slate-600">
                         Folder tujuan:{' '}
@@ -208,6 +427,25 @@ export function RulesView({
                         )}
                         {rule.assignCategory && <span> · Kategori: {rule.assignCategory}</span>}
                       </p>
+
+                      {ruleIssues.length > 0 && (
+                        <div className="mt-2 space-y-1">
+                          {ruleIssues.map((issue) => (
+                            <p
+                              key={issue.id}
+                              className={`text-xs ${
+                                issue.severity === 'error'
+                                  ? 'text-red-700'
+                                  : issue.severity === 'conflict'
+                                    ? 'text-amber-800'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              <span className="font-semibold">{issue.title}:</span> {issue.message}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -261,7 +499,8 @@ export function RulesView({
         <section className="xl:col-span-7 bg-white border border-slate-200 rounded-lg p-5">
           <h2 className="text-base font-semibold text-slate-900">Buat Aturan Baru</h2>
           <p className="mt-1 text-xs text-slate-500">
-            Gabungkan pola domain, path, tag, atau kategori untuk mengarahkan bookmark otomatis.
+            Pola domain, path, dan potensi konflik dengan aturan yang ada divalidasi otomatis saat
+            Anda mengetik.
           </p>
 
           <form onSubmit={handleSubmitRule} className="mt-4 space-y-4">
@@ -411,6 +650,33 @@ export function RulesView({
               </div>
             </div>
 
+            {/* Live Pre-Save Validation & Conflict Preview */}
+            {liveDraftIssues.length > 0 && (
+              <div
+                role="status"
+                aria-label="Hasil pratinjau validasi aturan"
+                className={`p-3.5 rounded-md border space-y-2 text-xs ${
+                  liveDraftIssues.some((i) => i.severity === 'error')
+                    ? 'bg-red-50 border-red-200 text-red-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <p className="font-semibold">
+                  Pratinjau Validasi Otomatis ({liveDraftIssues.length} temuan sebelum disimpan):
+                </p>
+                <ul className="space-y-1.5">
+                  {liveDraftIssues.map((issue) => (
+                    <li key={issue.id}>
+                      <span className="font-semibold">
+                        [{SEVERITY_LABEL[issue.severity]}] {issue.title}:
+                      </span>{' '}
+                      {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
               <div>
                 <label htmlFor="rule-assign-tags" className="block text-xs font-medium text-slate-700">
@@ -464,7 +730,8 @@ export function RulesView({
             <div>
               <h2 className="text-base font-semibold text-slate-900">Uji Pola URL Langsung</h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Periksa aturan mana yang akan menangkap sebuah URL sebelum diterapkan.
+                Periksa aturan mana yang menang serta apakah ada aturan lain yang juga cocok
+                (tumpang tindih).
               </p>
             </div>
 
@@ -509,19 +776,33 @@ export function RulesView({
               </div>
             </div>
 
-            <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 text-xs">
+            <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 text-xs space-y-2">
               {liveTestMatch ? (
-                <div className="space-y-1">
-                  <p className="font-semibold text-emerald-700">
-                    Cocok dengan aturan: {liveTestMatch.name}
-                  </p>
-                  <p className="text-slate-700">
-                    Folder tujuan:{' '}
-                    <span className="font-medium text-slate-900">
-                      {liveTestMatch.targetFolderPath}
-                    </span>
-                  </p>
-                </div>
+                <>
+                  <div className="space-y-1">
+                    <p className="font-semibold text-emerald-700">
+                      Aturan terpilih: {liveTestMatch.name}
+                    </p>
+                    <p className="text-slate-700">
+                      Folder tujuan:{' '}
+                      <span className="font-medium text-slate-900">
+                        {liveTestMatch.targetFolderPath}
+                      </span>
+                    </p>
+                  </div>
+                  {shadowedTestMatches.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 text-amber-800 space-y-1">
+                      <p className="font-semibold">
+                        Juga cocok dengan {shadowedTestMatches.length} aturan lain (dilewati):
+                      </p>
+                      {shadowedTestMatches.map((m) => (
+                        <p key={m.id}>
+                          · {m.name} → {m.targetFolderPath}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </>
               ) : (
                 <p className="text-slate-600">
                   Belum ada aturan aktif yang cocok. Bookmark ini akan tetap di Inbox.
