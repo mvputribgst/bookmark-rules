@@ -104,6 +104,35 @@ export interface RuleExportPayload {
   settings: ExtensionSettings;
 }
 
+export interface DailySortStat {
+  date: string; // YYYY-MM-DD (local date)
+  autoSorted: number;
+  manualSorted: number;
+}
+
+export interface FolderRuleProposal {
+  id: string;
+  folderId: string;
+  folderName: string;
+  targetFolderPath: string;
+  proposedName: string;
+  domainPattern: string;
+  pathPattern: string;
+  pathMatchType: RuleMatchType;
+  titleKeyword: string;
+  matchTags: string[];
+  matchCategory: string;
+  assignTags: string[];
+  assignCategory: string;
+  confidence: number; // 0 - 100
+  matchedCount: number;
+  totalInFolder: number;
+  signals: string[];
+  sampleBookmarks: Array<{ id: string; title: string; url: string }>;
+  conflictCount: number;
+  warningCount: number;
+}
+
 export interface TestCaseResult {
   id: string;
   suite: string;

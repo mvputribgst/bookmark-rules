@@ -3,6 +3,7 @@ import test from 'node:test';
 import { SEED_RULES } from '../data/seedData';
 import type { SortRule } from '../types/bookmark';
 import {
+  buildConflictGraph,
   findAllMatchingRules,
   validateDraftRule,
   validateRuleset,
@@ -183,4 +184,39 @@ test('[Validasi Draft & Multi-Match] validateDraftRule mendeteksi konflik sebelu
   assert.equal(allMatches.length, 2);
   assert.equal(allMatches[0].id, 'rule-gh-pr');
   assert.equal(allMatches[1].id, 'draft-1');
+});
+
+test('[Graf Konflik] buildConflictGraph membangun node blocker/blocked dan edge relasi tumpang tindih', () => {
+  const broad = makeRule({
+    id: 'g-1',
+    name: 'Semua GitHub',
+    priority: 1,
+    domainPattern: 'github.com',
+    targetFolderPath: 'Dev / GitHub',
+  });
+  const pr = makeRule({
+    id: 'g-2',
+    name: 'GitHub PR',
+    priority: 2,
+    domainPattern: 'github.com',
+    pathPattern: '/pull',
+    targetFolderPath: 'Dev / PR',
+  });
+  const sec = makeRule({
+    id: 'g-3',
+    name: 'GitHub Security',
+    priority: 3,
+    domainPattern: 'github.com',
+    titleKeyword: 'security',
+    targetFolderPath: 'Keamanan',
+  });
+
+  const report = validateRuleset([broad, pr, sec]);
+  const graph = buildConflictGraph([broad, pr, sec], report);
+
+  assert.equal(graph.nodes.length, 3);
+  assert.ok(graph.edges.length >= 2);
+  assert.equal(graph.nodes[0].role, 'blocker');
+  assert.ok(graph.edges.some((e) => e.fromRuleId === 'g-1' && e.toRuleId === 'g-2' && e.code === 'shadowed_rule'));
+  assert.ok(graph.edges.every((e) => e.sharedDimensions.length > 0));
 });

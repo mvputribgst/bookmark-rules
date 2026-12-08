@@ -16,6 +16,7 @@ import {
   runScaleBenchmark,
   runSyncBurstSimulation,
 } from './extensionSandbox';
+import { analyzeNaturalFolders } from './folderAnalyzer';
 import {
   applySortPlanMoves,
   createBookmarkWithAutoSort,
@@ -31,7 +32,12 @@ import {
   serializeRulesExport,
   validateAndParseRulesImport,
 } from './ruleEngine';
-import { validateRuleset } from './ruleValidator';
+import { buildConflictGraph, validateRuleset } from './ruleValidator';
+import {
+  buildLast7DaysSummary,
+  buildSeedDailySortStats,
+  recordSortActivity,
+} from './sortStats';
 import { normalizePathForCrossDomain, parseAndNormalizeUrl } from './urlNormalizer';
 
 function assertCond(condition: boolean, message: string): void {
@@ -299,6 +305,79 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
         report.issues.some((i) => i.code === 'contradictory_duplicate'),
         'Kondisi identik dengan folder berbeda harus terdeteksi konflik',
       );
+    },
+  },
+  {
+    id: 'rule-conflict-graph-edges',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Graf konflik membentuk simpul dan sisi berarah beserta dimensi irisan logika',
+    run: () => {
+      const broad: SortRule = {
+        ...SEED_RULES[0],
+        id: 'g-broad',
+        name: 'Semua GitHub',
+        priority: 1,
+        domainPattern: 'github.com',
+        pathPattern: '',
+        targetFolderPath: 'Pengembangan / GitHub',
+      };
+      const specific: SortRule = {
+        ...SEED_RULES[0],
+        id: 'g-spec',
+        name: 'GitHub PR',
+        priority: 2,
+        domainPattern: 'github.com',
+        pathPattern: '/pull',
+        targetFolderPath: 'Pengembangan / PR',
+      };
+      const rules = [broad, specific];
+      const report = validateRuleset(rules);
+      const graph = buildConflictGraph(rules, report);
+      assertCond(graph.nodes.length === 2, 'Harus memiliki 2 simpul aturan bentrok');
+      assertCond(graph.edges.length === 1, 'Harus memiliki 1 sisi relasi konflik');
+      assertCond(
+        graph.edges[0].fromRuleId === 'g-broad' && graph.edges[0].toRuleId === 'g-spec',
+        'Arah sisi graf konflik tidak tepat',
+      );
+      assertCond(graph.edges[0].sharedDimensions.length >= 1, 'Irisan dimensi wajib tercatat');
+    },
+  },
+  {
+    id: 'natural-folder-analyzer-proposals',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Analisis folder alami mendeteksi pola folder user dan mengusulkan aturan resmi bebas konflik',
+    run: () => {
+      const result = analyzeNaturalFolders({
+        folders: SEED_FOLDERS,
+        bookmarks: SEED_BOOKMARKS,
+        existingRules: SEED_RULES,
+        inboxFolderId: SEED_SETTINGS.defaultInboxFolderId,
+      });
+      assertCond(result.proposals.length >= 2, 'Harus menemukan minimal 2 usulan folder alami');
+      const learning = result.proposals.find((p) => p.folderId === 'folder-learning');
+      assertCond(Boolean(learning), 'Folder Belajar & Video harus diusulkan');
+      assertCond(
+        learning!.domainPattern.includes('youtube.com'),
+        'Usulan Belajar & Video harus mendeteksi domain youtube.com',
+      );
+      assertCond(learning!.conflictCount === 0, 'Usulan folder baru harus bebas konflik');
+    },
+  },
+  {
+    id: 'weekly-autosort-stats-7d',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Statistik sortir otomatis 7 hari mencatat penambahan harian dan penurunan saat Undo',
+    run: () => {
+      const now = new Date('2026-12-07T10:00:00Z').getTime();
+      const seeded = buildSeedDailySortStats(now);
+      const before = buildLast7DaysSummary(seeded, now);
+      assertCond(before.points.length === 7, 'Ringkasan mingguan wajib tepat 7 hari');
+      const incremented = recordSortActivity(seeded, { auto: 2 }, now);
+      const afterAdd = buildLast7DaysSummary(incremented, now);
+      assertCond(afterAdd.todayAuto === before.todayAuto + 2, 'Hari ini harus bertambah +2');
+      const undone = recordSortActivity(incremented, { auto: -2 }, now);
+      const afterUndo = buildLast7DaysSummary(undone, now);
+      assertCond(afterUndo.todayAuto === before.todayAuto, 'Undo harus mengembalikan hitungan');
     },
   },
 

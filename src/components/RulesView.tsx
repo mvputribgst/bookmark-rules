@@ -2,27 +2,37 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   CheckCircle2,
+  FolderSearch,
   Plus,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
+import type { FolderAnalysisResult } from '../engine/folderAnalyzer';
 import { normalizeFolderPath } from '../engine/ruleEngine';
 import {
   findAllMatchingRules,
   validateDraftRule,
+  type ConflictGraphData,
   type RuleValidationIssue,
   type RuleValidationReport,
 } from '../engine/ruleValidator';
 import type { RuleMatchType, SortRule } from '../types/bookmark';
+import { FolderAnalyzerPanel } from './FolderAnalyzerPanel';
+import { RuleConflictGraph } from './RuleConflictGraph';
 
 interface RulesViewProps {
   rules: SortRule[];
   categories: string[];
   tags: string[];
   validationReport: RuleValidationReport;
+  conflictGraph: ConflictGraphData;
+  folderAnalysis: FolderAnalysisResult;
   onAddRule: (rule: Omit<SortRule, 'id' | 'priority'>) => void;
+  onAddMultipleRules: (rules: Array<Omit<SortRule, 'id' | 'priority'>>) => void;
   onToggleRule: (id: string) => void;
   onDeleteRule: (id: string) => void;
   onMovePriority: (id: string, direction: 'up' | 'down') => void;
@@ -43,7 +53,10 @@ export function RulesView({
   categories,
   tags,
   validationReport,
+  conflictGraph,
+  folderAnalysis,
   onAddRule,
+  onAddMultipleRules,
   onToggleRule,
   onDeleteRule,
   onMovePriority,
@@ -52,6 +65,7 @@ export function RulesView({
   onAddCategory,
   onAddTag,
 }: RulesViewProps) {
+  const [activeSubTab, setActiveSubTab] = useState<'rules' | 'analyzer'>('rules');
   const [name, setName] = useState('');
   const [domainPattern, setDomainPattern] = useState('');
   const [pathPattern, setPathPattern] = useState('');
@@ -246,12 +260,75 @@ export function RulesView({
 
   return (
     <div className="space-y-6">
-      {/* Automatic Rule Validation & Conflict Detection Summary */}
-      <section
-        aria-label="Validasi otomatis dan deteksi konflik aturan"
-        className={`rounded-lg border overflow-hidden ${
-          validationReport.isHealthy
-            ? 'bg-white border-slate-200'
+      {/* Sub-navigation bar: Rules & Conflicts vs Natural Folder Analyzer */}
+      <div
+        role="tablist"
+        aria-label="Submenu pengaturan aturan"
+        className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'rules'}
+          onClick={() => setActiveSubTab('rules')}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-md transition-colors ${
+            activeSubTab === 'rules'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Aturan &amp; Konflik</span>
+          {validationReport.conflictCount > 0 && (
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                activeSubTab === 'rules' ? 'text-amber-300' : 'text-amber-700 font-semibold'
+              }`}
+            >
+              ({validationReport.conflictCount})
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'analyzer'}
+          onClick={() => setActiveSubTab('analyzer')}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-md transition-colors ${
+            activeSubTab === 'analyzer'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <FolderSearch className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Analisis Folder Alami</span>
+          {folderAnalysis.proposals.length > 0 && (
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                activeSubTab === 'analyzer' ? 'text-blue-200' : 'text-blue-700 font-semibold'
+              }`}
+            >
+              ({folderAnalysis.proposals.length} Usulan)
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeSubTab === 'analyzer' ? (
+        <FolderAnalyzerPanel
+          analysis={folderAnalysis}
+          onPromoteProposal={onAddRule}
+          onPromoteAllClean={onAddMultipleRules}
+        />
+      ) : (
+        <>
+          {/* Automatic Rule Validation & Conflict Detection Summary */}
+          <section
+            aria-label="Validasi otomatis dan deteksi konflik aturan"
+            className={`rounded-lg border overflow-hidden ${
+              validationReport.isHealthy
+                ? 'bg-white border-slate-200'
             : validationReport.errorCount > 0
               ? 'bg-white border-red-200'
               : 'bg-white border-amber-200'
@@ -344,6 +421,38 @@ export function RulesView({
           </div>
         )}
       </section>
+
+      {/* Focused Rule Conflict Graph & Pair List */}
+      <RuleConflictGraph graph={conflictGraph} onQuickFix={handleQuickFix} />
+
+      {/* Natural Folder Discovery Callout when proposals are available */}
+      {folderAnalysis.proposals.length > 0 && (
+        <div className="bg-white border border-blue-200 rounded-lg px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <FolderSearch className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="text-xs text-slate-700">
+              Terdeteksi{' '}
+              <span className="font-semibold text-slate-900">
+                {folderAnalysis.proposals.length} pola folder bookmark alami
+              </span>{' '}
+              yang belum memiliki aturan resmi (seperti{' '}
+              {folderAnalysis.proposals
+                .slice(0, 2)
+                .map((p) => `"${p.targetFolderPath}"`)
+                .join(' dan ')}
+              ).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('analyzer')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap shrink-0 self-start sm:self-center"
+          >
+            <span>Tinjau Usulan Aturan</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Rules Priority Table */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -868,6 +977,8 @@ export function RulesView({
           </section>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

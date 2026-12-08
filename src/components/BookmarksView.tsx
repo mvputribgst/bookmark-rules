@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Folder, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import type { WeeklySortSummary } from '../engine/sortStats';
 import { parseAndNormalizeUrl } from '../engine/urlNormalizer';
 import type {
   BookmarkFolder,
@@ -8,6 +9,7 @@ import type {
   SortHistoryEntry,
   SortPlan,
 } from '../types/bookmark';
+import { WeeklyAutoSortChart } from './WeeklyAutoSortChart';
 
 interface BookmarksViewProps {
   bookmarks: BookmarkItem[];
@@ -15,6 +17,7 @@ interface BookmarksViewProps {
   categories: string[];
   settings: ExtensionSettings;
   sortPlan: SortPlan;
+  weeklySortSummary: WeeklySortSummary;
   lastHistory: SortHistoryEntry | null;
   statusBanner: string | null;
   onToggleAutoSort: (enabled: boolean) => void;
@@ -30,6 +33,7 @@ export function BookmarksView({
   categories,
   settings,
   sortPlan,
+  weeklySortSummary,
   lastHistory,
   statusBanner,
   onToggleAutoSort,
@@ -145,6 +149,9 @@ export function BookmarksView({
           </div>
         )}
       </div>
+
+      {/* Weekly Auto-Sort Recharts Visualization */}
+      <WeeklyAutoSortChart summary={weeklySortSummary} />
 
       {/* Main Split: Folder Tree + Bookmark Table */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

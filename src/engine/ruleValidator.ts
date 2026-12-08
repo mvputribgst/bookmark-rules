@@ -620,3 +620,152 @@ export function validateDraftRule(
     (issue) => issue.ruleId === candidate.id || issue.relatedRuleId === candidate.id,
   );
 }
+
+export interface ConflictGraphNode {
+  ruleId: string;
+  ruleName: string;
+  priorityRank: number;
+  targetFolderPath: string;
+  conditionSummary: string;
+  role: 'blocker' | 'blocked' | 'both';
+  conflictCount: number;
+}
+
+export interface ConflictGraphEdge {
+  id: string;
+  fromRuleId: string; // Higher-priority (dominating / competing first) rule
+  fromRuleName: string;
+  fromRank: number;
+  toRuleId: string; // Lower-priority (shadowed / blocked / competing) rule
+  toRuleName: string;
+  toRank: number;
+  code: RuleIssueCode;
+  severity: RuleIssueSeverity;
+  relationLabel: string;
+  sharedDimensions: string[];
+  issue: RuleValidationIssue;
+}
+
+export interface ConflictGraphData {
+  nodes: ConflictGraphNode[];
+  edges: ConflictGraphEdge[];
+}
+
+function summarizeConditions(rule: SortRule): string {
+  const parts: string[] = [];
+  if (rule.domainPattern.trim()) parts.push(`Domain: ${rule.domainPattern.trim()}`);
+  if (rule.pathPattern.trim()) parts.push(`Path (${rule.pathMatchType}): ${rule.pathPattern.trim()}`);
+  if (rule.titleKeyword.trim()) parts.push(`Judul: ${rule.titleKeyword.trim()}`);
+  if (rule.matchTags.length > 0) parts.push(`Tag: ${rule.matchTags.map((t) => `#${t}`).join(', ')}`);
+  if (rule.matchCategory.trim()) parts.push(`Kategori: ${rule.matchCategory.trim()}`);
+  return parts.join(' · ') || 'Tanpa kondisi';
+}
+
+function describeSharedDimensions(higher: SortRule, lower: SortRule): string[] {
+  const dims: string[] = [];
+  if (higher.domainPattern.trim() || lower.domainPattern.trim()) {
+    dims.push(
+      `Domain (${higher.domainPattern.trim() || 'Semua'} ∩ ${lower.domainPattern.trim() || 'Semua'})`,
+    );
+  }
+  if (higher.pathPattern.trim() || lower.pathPattern.trim()) {
+    dims.push(
+      `Path (${higher.pathPattern.trim() || 'Semua'} ∩ ${lower.pathPattern.trim() || 'Semua'})`,
+    );
+  }
+  if (higher.titleKeyword.trim() || lower.titleKeyword.trim()) {
+    dims.push(
+      `Judul (${higher.titleKeyword.trim() || 'Semua'} ∩ ${lower.titleKeyword.trim() || 'Semua'})`,
+    );
+  }
+  if (higher.matchTags.length > 0 || lower.matchTags.length > 0) {
+    const a = higher.matchTags.length ? higher.matchTags.map((t) => `#${t}`).join(', ') : 'Semua';
+    const b = lower.matchTags.length ? lower.matchTags.map((t) => `#${t}`).join(', ') : 'Semua';
+    dims.push(`Tag (${a} ∩ ${b})`);
+  }
+  if (higher.matchCategory.trim() || lower.matchCategory.trim()) {
+    dims.push(
+      `Kategori (${higher.matchCategory.trim() || 'Semua'} ∩ ${lower.matchCategory.trim() || 'Semua'})`,
+    );
+  }
+  return dims;
+}
+
+const EDGE_RELATION_LABEL: Partial<Record<RuleIssueCode, string>> = {
+  shadowed_rule: 'Menutupi total',
+  contradictory_duplicate: 'Kondisi identik (beda folder)',
+  overlapping_conflict: 'Tumpang tindih logika',
+  redundant_duplicate: 'Duplikat redundan',
+};
+
+export function buildConflictGraph(
+  rules: SortRule[],
+  report: RuleValidationReport,
+): ConflictGraphData {
+  const ordered = [...rules].sort((a, b) => a.priority - b.priority);
+  const ruleById = new Map(ordered.map((r) => [r.id, r]));
+  const rankById = new Map(ordered.map((r, idx) => [r.id, idx + 1]));
+
+  const pairwiseCodes = new Set<RuleIssueCode>([
+    'shadowed_rule',
+    'contradictory_duplicate',
+    'overlapping_conflict',
+    'redundant_duplicate',
+  ]);
+
+  const edges: ConflictGraphEdge[] = [];
+  const roleFlags = new Map<string, { blocker: boolean; blocked: boolean; count: number }>();
+
+  for (const issue of report.issues) {
+    if (!pairwiseCodes.has(issue.code) || !issue.relatedRuleId) continue;
+    const higher = ruleById.get(issue.relatedRuleId);
+    const lower = ruleById.get(issue.ruleId);
+    if (!higher || !lower) continue;
+
+    const fromRank = rankById.get(higher.id) ?? 1;
+    const toRank = rankById.get(lower.id) ?? 2;
+
+    edges.push({
+      id: issue.id,
+      fromRuleId: higher.id,
+      fromRuleName: higher.name,
+      fromRank,
+      toRuleId: lower.id,
+      toRuleName: lower.name,
+      toRank,
+      code: issue.code,
+      severity: issue.severity,
+      relationLabel: EDGE_RELATION_LABEL[issue.code] ?? 'Konflik aturan',
+      sharedDimensions: describeSharedDimensions(higher, lower),
+      issue,
+    });
+
+    const fHigher = roleFlags.get(higher.id) ?? { blocker: false, blocked: false, count: 0 };
+    fHigher.blocker = true;
+    fHigher.count += 1;
+    roleFlags.set(higher.id, fHigher);
+
+    const fLower = roleFlags.get(lower.id) ?? { blocker: false, blocked: false, count: 0 };
+    fLower.blocked = true;
+    fLower.count += 1;
+    roleFlags.set(lower.id, fLower);
+  }
+
+  const nodes: ConflictGraphNode[] = [];
+  for (const [ruleId, flag] of roleFlags.entries()) {
+    const rule = ruleById.get(ruleId);
+    if (!rule) continue;
+    nodes.push({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      priorityRank: rankById.get(rule.id) ?? 1,
+      targetFolderPath: rule.targetFolderPath,
+      conditionSummary: summarizeConditions(rule),
+      role: flag.blocker && flag.blocked ? 'both' : flag.blocker ? 'blocker' : 'blocked',
+      conflictCount: flag.count,
+    });
+  }
+
+  nodes.sort((a, b) => a.priorityRank - b.priorityRank);
+  return { nodes, edges };
+}

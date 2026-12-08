@@ -18,17 +18,24 @@ import {
   SEED_TAGS,
 } from './data/seedData';
 import { detectDuplicates } from './engine/duplicateDetector';
+import { analyzeNaturalFolders } from './engine/folderAnalyzer';
 import {
   applySortPlanMoves,
   createBookmarkWithAutoSort,
   undoSortHistory,
 } from './engine/mockChromeBookmarks';
 import { buildSortPlan } from './engine/ruleEngine';
-import { validateRuleset } from './engine/ruleValidator';
+import { buildConflictGraph, validateRuleset } from './engine/ruleValidator';
+import {
+  buildLast7DaysSummary,
+  buildSeedDailySortStats,
+  recordSortActivity,
+} from './engine/sortStats';
 import type {
   ActiveTab,
   BookmarkFolder,
   BookmarkItem,
+  DailySortStat,
   DomainAlias,
   ExtensionSettings,
   RuleExportPayload,
@@ -47,6 +54,7 @@ interface PersistedWorkspace {
   tags: string[];
   domainAliases: DomainAlias[];
   settings: ExtensionSettings;
+  dailySortStats: DailySortStat[];
 }
 
 function loadInitialWorkspace(): PersistedWorkspace {
@@ -65,6 +73,10 @@ function loadInitialWorkspace(): PersistedWorkspace {
             ? parsed.domainAliases
             : SEED_DOMAIN_ALIASES,
           settings: parsed.settings ? { ...SEED_SETTINGS, ...parsed.settings } : SEED_SETTINGS,
+          dailySortStats:
+            Array.isArray(parsed.dailySortStats) && parsed.dailySortStats.length > 0
+              ? parsed.dailySortStats
+              : buildSeedDailySortStats(),
         };
       }
     }
@@ -80,6 +92,7 @@ function loadInitialWorkspace(): PersistedWorkspace {
     tags: SEED_TAGS,
     domainAliases: SEED_DOMAIN_ALIASES,
     settings: SEED_SETTINGS,
+    dailySortStats: buildSeedDailySortStats(),
   };
 }
 
@@ -128,6 +141,32 @@ export default function App() {
     [workspace.rules],
   );
 
+  const conflictGraph = useMemo(
+    () => buildConflictGraph(workspace.rules, ruleValidation),
+    [workspace.rules, ruleValidation],
+  );
+
+  const weeklySortSummary = useMemo(
+    () => buildLast7DaysSummary(workspace.dailySortStats),
+    [workspace.dailySortStats],
+  );
+
+  const folderAnalysis = useMemo(
+    () =>
+      analyzeNaturalFolders({
+        folders: workspace.folders,
+        bookmarks: workspace.bookmarks,
+        existingRules: workspace.rules,
+        inboxFolderId: workspace.settings.defaultInboxFolderId,
+      }),
+    [
+      workspace.folders,
+      workspace.bookmarks,
+      workspace.rules,
+      workspace.settings.defaultInboxFolderId,
+    ],
+  );
+
   const handleConfirmSort = (selectedIds: Set<string>) => {
     const { nextState, historyEntry, appliedCount } = applySortPlanMoves(
       { folders: workspace.folders, bookmarks: workspace.bookmarks },
@@ -140,6 +179,7 @@ export default function App() {
         ...prev,
         folders: nextState.folders,
         bookmarks: nextState.bookmarks,
+        dailySortStats: recordSortActivity(prev.dailySortStats, { manual: appliedCount }),
       }));
       setLastHistory(historyEntry);
       setStatusBanner(`${appliedCount} bookmark berhasil disortir sesuai aturan.`);
@@ -157,6 +197,13 @@ export default function App() {
       ...prev,
       folders: restored.folders,
       bookmarks: restored.bookmarks,
+      dailySortStats: recordSortActivity(
+        prev.dailySortStats,
+        lastHistory.mode === 'auto'
+          ? { auto: -lastHistory.movedCount }
+          : { manual: -lastHistory.movedCount },
+        lastHistory.timestamp,
+      ),
     }));
     setStatusBanner('Perubahan sortir terakhir berhasil diurungkan.');
     setLastHistory(null);
@@ -181,6 +228,9 @@ export default function App() {
       folders: outcome.nextState.folders,
       bookmarks: outcome.nextState.bookmarks,
       tags: Array.from(new Set([...prev.tags, ...outcome.created.tags])),
+      dailySortStats: outcome.autoSortedByRule
+        ? recordSortActivity(prev.dailySortStats, { auto: 1 })
+        : prev.dailySortStats,
     }));
 
     if (outcome.autoSortedByRule) {
@@ -225,6 +275,23 @@ export default function App() {
       return {
         ...prev,
         rules: [...prev.rules, created],
+      };
+    });
+  };
+
+  const handleAddMultipleRules = (newRules: Array<Omit<SortRule, 'id' | 'priority'>>) => {
+    if (newRules.length === 0) return;
+    setWorkspace((prev) => {
+      const baseTime = Date.now();
+      const maxPriority = prev.rules.reduce((max, r) => Math.max(max, r.priority), 0);
+      const createdRules: SortRule[] = newRules.map((rule, idx) => ({
+        ...rule,
+        id: `rule-${baseTime}-${idx}`,
+        priority: maxPriority + idx + 1,
+      }));
+      return {
+        ...prev,
+        rules: [...prev.rules, ...createdRules],
       };
     });
   };
@@ -392,6 +459,7 @@ export default function App() {
               categories={workspace.categories}
               settings={workspace.settings}
               sortPlan={sortPlan}
+              weeklySortSummary={weeklySortSummary}
               lastHistory={lastHistory}
               statusBanner={statusBanner}
               onToggleAutoSort={handleToggleAutoSort}
@@ -408,7 +476,10 @@ export default function App() {
               categories={workspace.categories}
               tags={workspace.tags}
               validationReport={ruleValidation}
+              conflictGraph={conflictGraph}
+              folderAnalysis={folderAnalysis}
               onAddRule={handleAddRule}
+              onAddMultipleRules={handleAddMultipleRules}
               onToggleRule={handleToggleRule}
               onDeleteRule={handleDeleteRule}
               onMovePriority={handleMovePriority}
