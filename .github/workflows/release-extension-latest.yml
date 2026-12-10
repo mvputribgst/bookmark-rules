@@ -1,0 +1,77 @@
+name: Release Latest Extension ZIP
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-extension-latest
+  cancel-in-progress: false
+
+jobs:
+  release-latest:
+    name: Build & Publish Latest MV3 Extension ZIP
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Type-check and run automated tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build & verify MV3 extension ZIP
+        run: |
+          npm run build:extension
+          python3 -m zipfile -t dist/extension/bookmark-rules-chrome-brave-mv3.zip
+
+      - name: Publish rolling latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          TAG="latest"
+          ZIP_FILE="dist/extension/bookmark-rules-chrome-brave-mv3.zip"
+          SHA_FILE="dist/extension/bookmark-rules-chrome-brave-mv3.zip.sha256"
+          NOTES_FILE="dist/extension/RELEASE_NOTES.md"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          RELEASE_TITLE="Bookmark Rules MV3 — Latest (${SHORT_SHA})"
+
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG" --force
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_FILE" "$SHA_FILE" --clobber
+            gh release edit "$TAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+          else
+            gh release create "$TAG" "$ZIP_FILE" "$SHA_FILE" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+          fi
