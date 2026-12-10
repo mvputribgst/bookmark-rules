@@ -19,6 +19,42 @@ export function normalizeFolderPath(folderPath: string): string {
     .join(' / ');
 }
 
+/**
+ * Extracts #tag tokens (requiring at least one letter so issue numbers like "PR #482" are preserved)
+ * from a bookmark title and returns the cleaned title alongside normalized lowercase tags.
+ */
+export function extractHashtagsFromTitle(rawTitle: string): {
+  cleanTitle: string;
+  extractedTags: string[];
+} {
+  const input = String(rawTitle || '').trim();
+  if (!input) return { cleanTitle: '', extractedTags: [] };
+
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const hashtagRe = /(^|\s)#([a-z0-9_-]*[a-z][a-z0-9_-]*)(?=$|\s|[.,;!?])/gi;
+
+  const stripped = input
+    .replace(hashtagRe, (full, leadingWs: string, token: string) => {
+      const normalized = token.toLowerCase();
+      if (normalized.length > 0 && normalized.length <= 32) {
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          tags.push(normalized);
+        }
+        return leadingWs ? ' ' : '';
+      }
+      return full;
+    })
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return {
+    cleanTitle: stripped || input,
+    extractedTags: tags,
+  };
+}
+
 function escapeRegex(str: string): string {
   return str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 }

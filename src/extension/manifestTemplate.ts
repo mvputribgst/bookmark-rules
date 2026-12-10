@@ -13,17 +13,28 @@ export interface ManifestAuditCheck {
   detail: string;
 }
 
+export const EXTENSION_ZIP_ROOT_FOLDER = 'bookmark-rules-extension';
+
 export const CHROME_BRAVE_MANIFEST = {
   manifest_version: 3,
   name: 'Bookmark Rules',
-  version: '1.2.0',
+  version: '1.3.0',
   minimum_chrome_version: '109',
   description:
     'Sortir bookmark otomatis berdasarkan domain, path, tag, dan kategori serta deteksi duplikat lintas domain. 100% lokal tanpa pelacakan.',
-  permissions: ['bookmarks', 'storage'],
+  permissions: ['bookmarks', 'storage', 'activeTab'],
   action: {
-    default_title: 'Bookmark Rules',
+    default_title: 'Bookmark Rules (Alt+Shift+D)',
     default_popup: 'popup.html',
+  },
+  commands: {
+    _execute_action: {
+      suggested_key: {
+        default: 'Alt+Shift+D',
+        mac: 'Alt+Shift+D',
+      },
+      description: 'Buka Bookmark Rules untuk simpan tab aktif dengan tag & kategori',
+    },
   },
   options_ui: {
     page: 'options.html',
@@ -62,24 +73,27 @@ export function auditExtensionManifest(
     'scripting',
     '<all_urls>',
   ];
+  const allowedMinimal = new Set(['bookmarks', 'storage', 'activeTab']);
   const hasForbidden = permissions.some((p) => forbiddenPermissions.includes(p));
+  const onlyAllowed = permissions.every((p) => allowedMinimal.has(p));
 
   return [
     {
       id: 'mv3',
       label: 'Standar Manifest V3 (Chrome 109+ & Brave 1.48+)',
       passed: manifest.manifest_version === 3 && Boolean(manifest.minimum_chrome_version),
-      detail: `manifest_version: 3, minimum_chrome_version: ${String(manifest.minimum_chrome_version ?? '-')} dengan service worker ES module dan halaman Opsi penuh.`,
+      detail: `manifest_version: 3, minimum_chrome_version: ${String(manifest.minimum_chrome_version ?? '-')} dengan service worker ES module, pintasan Alt+Shift+D, dan halaman Opsi penuh.`,
     },
     {
       id: 'minimal-perms',
-      label: 'Izin Minimal (Hanya bookmarks & storage)',
+      label: 'Izin Minimal (Hanya bookmarks, storage & activeTab saat diklik)',
       passed:
         permissions.includes('bookmarks') &&
         permissions.includes('storage') &&
-        permissions.length === 2 &&
+        permissions.includes('activeTab') &&
+        onlyAllowed &&
         !hasForbidden,
-      detail: `Izin aktif: ${permissions.join(', ')} — tanpa akses tab, riwayat, atau cookie.`,
+      detail: `Izin aktif: ${permissions.join(', ')} — activeTab hanya membaca URL tab aktif tepat saat Anda membuka popup (tanpa izin tabs, riwayat, atau cookie).`,
     },
     {
       id: 'zero-host-perms',
@@ -154,6 +168,29 @@ export function normalizeCrossDomainPath(pathname) {
 function globMatch(pattern, value) {
   const escaped = pattern.toLowerCase().replace(/[.+?^$()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*');
   return new RegExp('^' + escaped + '$').test(value.toLowerCase());
+}
+
+export function extractHashtagsFromTitle(rawTitle) {
+  const input = String(rawTitle || '').trim();
+  if (!input) return { cleanTitle: '', extractedTags: [] };
+  const tags = [];
+  const seen = new Set();
+  const hashtagRe = /(^|\\s)#([a-z0-9_-]*[a-z][a-z0-9_-]*)(?=$|\\s|[.,;!?])/gi;
+  const stripped = input
+    .replace(hashtagRe, (full, leadingWs, token) => {
+      const normalized = String(token || '').toLowerCase();
+      if (normalized.length > 0 && normalized.length <= 32) {
+        if (!seen.has(normalized)) {
+          seen.add(normalized);
+          tags.push(normalized);
+        }
+        return leadingWs ? ' ' : '';
+      }
+      return full;
+    })
+    .replace(/\\s{2,}/g, ' ')
+    .trim();
+  return { cleanTitle: stripped || input, extractedTags: tags };
 }
 
 export function matchAllRules(bookmark, rules) {
@@ -680,10 +717,12 @@ export function validateDraftRule(draft, existingRules) {
 
 function createBackgroundJs(): string {
   return `// Bookmark Rules — Manifest V3 Background Service Worker (Chrome & Brave)
-import { matchRule } from './rules-engine.js';
+import { extractHashtagsFromTitle, matchRule } from './rules-engine.js';
 
 // Mutex queue prevents duplicate folder creation during rapid Chrome/Brave Sync or HTML import bursts
 let folderQueue = Promise.resolve();
+// Tracks URLs currently being saved via the extension popup so onCreated does not double-process them
+const popupManagedUrls = new Set();
 
 async function getConfig() {
   try {
@@ -691,6 +730,7 @@ async function getConfig() {
       'bookmark_rules_list',
       'bookmark_rules_settings',
       'bookmark_rules_metadata',
+      'bookmark_rules_tags',
     ]);
     return {
       rules: Array.isArray(data.bookmark_rules_list) ? data.bookmark_rules_list : [],
@@ -698,12 +738,14 @@ async function getConfig() {
       metadata: data.bookmark_rules_metadata && typeof data.bookmark_rules_metadata === 'object'
         ? data.bookmark_rules_metadata
         : {},
+      knownTags: Array.isArray(data.bookmark_rules_tags) ? data.bookmark_rules_tags : [],
     };
   } catch {
     return {
       rules: [],
       settings: { autoSortOnCreate: false, confirmBeforeManualSort: true },
       metadata: {},
+      knownTags: [],
     };
   }
 }
@@ -740,38 +782,166 @@ function ensureFolderByPathSerialized(folderPath) {
   return task;
 }
 
-// Otomatis sortir ketika pengguna menambahkan bookmark baru (jika mode otomatis aktif)
+async function saveBookmarkFromPopup(payload) {
+  const rawUrl = String(payload?.url || '').trim();
+  if (!/^https?:\\/\\//i.test(rawUrl)) {
+    return { ok: false, error: 'Hanya URL http:// atau https:// yang dapat disimpan.' };
+  }
+
+  const { rules, settings, metadata, knownTags } = await getConfig();
+  const { cleanTitle, extractedTags } = extractHashtagsFromTitle(payload?.title || rawUrl);
+  const inputTags = Array.isArray(payload?.tags) ? payload.tags : [];
+  const combinedTags = Array.from(
+    new Set(
+      [...inputTags, ...extractedTags]
+        .map((t) => String(t).trim().replace(/^#/, '').toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const inputCategory = String(payload?.category || '').trim();
+
+  const candidate = { title: cleanTitle, url: rawUrl, tags: combinedTags, category: inputCategory };
+  const matched = matchRule(candidate, rules);
+  const shouldRouteByRule = Boolean(matched && matched.targetFolderPath && (payload?.applyRule !== false || settings.autoSortOnCreate));
+
+  const targetFolderId = shouldRouteByRule
+    ? await ensureFolderByPathSerialized(matched.targetFolderPath)
+    : await resolveDefaultRootId();
+
+  const finalTags = Array.from(
+    new Set([
+      ...combinedTags,
+      ...(shouldRouteByRule && Array.isArray(matched.assignTags) ? matched.assignTags : []),
+    ])
+  );
+  const finalCategory =
+    (shouldRouteByRule && matched.assignCategory ? matched.assignCategory : '') || inputCategory;
+
+  let bookmarkId = payload?.existingId ? String(payload.existingId) : '';
+  let updated = false;
+
+  if (bookmarkId) {
+    try {
+      await chrome.bookmarks.update(bookmarkId, { title: cleanTitle });
+      if (shouldRouteByRule && targetFolderId) {
+        const nodes = await chrome.bookmarks.get(bookmarkId);
+        if (nodes[0] && nodes[0].parentId !== targetFolderId) {
+          await chrome.bookmarks.move(bookmarkId, { parentId: targetFolderId });
+        }
+      }
+      updated = true;
+    } catch {
+      bookmarkId = '';
+    }
+  }
+
+  if (!bookmarkId) {
+    popupManagedUrls.add(rawUrl);
+    try {
+      const created = await chrome.bookmarks.create({
+        parentId: targetFolderId,
+        title: cleanTitle,
+        url: rawUrl,
+      });
+      bookmarkId = created.id;
+    } finally {
+      setTimeout(() => popupManagedUrls.delete(rawUrl), 2000);
+    }
+  }
+
+  const nextMeta = {
+    ...metadata,
+    [bookmarkId]: { tags: finalTags, category: finalCategory },
+  };
+  const nextKnownTags = Array.from(new Set([...knownTags, ...finalTags]));
+  await chrome.storage.local.set({
+    bookmark_rules_metadata: nextMeta,
+    bookmark_rules_tags: nextKnownTags,
+  });
+
+  return {
+    ok: true,
+    id: bookmarkId,
+    title: cleanTitle,
+    updated,
+    tags: finalTags,
+    category: finalCategory,
+    matchedRuleName: shouldRouteByRule && matched ? matched.name : null,
+    folderPath: shouldRouteByRule && matched ? matched.targetFolderPath : 'Bookmark Bar',
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message && message.type === 'SAVE_ACTIVE_TAB_BOOKMARK') {
+    saveBookmarkFromPopup(message.payload)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Gagal menyimpan bookmark.' }));
+    return true;
+  }
+  return false;
+});
+
+// Otomatis mengekstrak #tag dari judul (Ctrl+D) & menyortir jika mode otomatis aktif
 chrome.bookmarks.onCreated.addListener(async (id, bookmark) => {
   try {
     if (!bookmark || !bookmark.url) return;
     if (!/^https?:\\/\\//i.test(bookmark.url)) return;
+    if (popupManagedUrls.has(bookmark.url)) return;
 
-    const { rules, settings, metadata } = await getConfig();
-    if (!settings.autoSortOnCreate) return;
+    const { rules, settings, metadata, knownTags } = await getConfig();
+    const existingMeta = metadata[id] || { tags: [], category: '' };
+    const { cleanTitle, extractedTags } = extractHashtagsFromTitle(bookmark.title || '');
 
-    const meta = metadata[id] || { tags: [], category: '' };
-    const matched = matchRule({ ...bookmark, tags: meta.tags, category: meta.category }, rules);
-    if (!matched || !matched.targetFolderPath) return;
+    let mergedTags = Array.from(new Set([...(existingMeta.tags || []), ...extractedTags]));
+    let finalCategory = existingMeta.category || '';
+    let metaChanged = false;
 
-    const targetFolderId = await ensureFolderByPathSerialized(matched.targetFolderPath);
-    if (targetFolderId && bookmark.parentId !== targetFolderId) {
-      await chrome.bookmarks.move(id, { parentId: targetFolderId });
+    if (extractedTags.length > 0) {
+      metaChanged = true;
+      if (cleanTitle && cleanTitle !== bookmark.title) {
+        try {
+          await chrome.bookmarks.update(id, { title: cleanTitle });
+        } catch {
+          // Abaikan jika judul tidak dapat diperbarui
+        }
+      }
     }
 
-    const assignTags = Array.isArray(matched.assignTags) ? matched.assignTags : [];
-    const assignCategory = matched.assignCategory || '';
-    if (assignTags.length > 0 || assignCategory) {
+    if (settings.autoSortOnCreate) {
+      const matched = matchRule(
+        { ...bookmark, title: cleanTitle || bookmark.title, tags: mergedTags, category: finalCategory },
+        rules
+      );
+      if (matched && matched.targetFolderPath) {
+        const targetFolderId = await ensureFolderByPathSerialized(matched.targetFolderPath);
+        if (targetFolderId && bookmark.parentId !== targetFolderId) {
+          await chrome.bookmarks.move(id, { parentId: targetFolderId });
+        }
+        const assignTags = Array.isArray(matched.assignTags) ? matched.assignTags : [];
+        if (assignTags.length > 0) {
+          mergedTags = Array.from(new Set([...mergedTags, ...assignTags]));
+          metaChanged = true;
+        }
+        if (matched.assignCategory) {
+          finalCategory = matched.assignCategory;
+          metaChanged = true;
+        }
+      }
+    }
+
+    if (metaChanged) {
       const nextMeta = {
         ...metadata,
-        [id]: {
-          tags: Array.from(new Set([...(meta.tags || []), ...assignTags])),
-          category: assignCategory || meta.category || '',
-        },
+        [id]: { tags: mergedTags, category: finalCategory },
       };
-      await chrome.storage.local.set({ bookmark_rules_metadata: nextMeta });
+      const nextKnownTags = Array.from(new Set([...knownTags, ...mergedTags]));
+      await chrome.storage.local.set({
+        bookmark_rules_metadata: nextMeta,
+        bookmark_rules_tags: nextKnownTags,
+      });
     }
   } catch (err) {
-    console.warn('[Bookmark Rules] Gagal memindahkan bookmark baru secara aman:', err);
+    console.warn('[Bookmark Rules] Gagal memproses bookmark baru secara aman:', err);
   }
 });
 `;
@@ -791,23 +961,69 @@ function createPopupHtml(): string {
         <h1>Bookmark Rules</h1>
         <span class="privacy-note">Lokal · Tanpa Pelacakan</span>
       </header>
+
       <section class="summary-bar">
         <span id="ruleCountSummary">Memuat aturan...</span>
         <button type="button" id="openOptionsBtn" class="btn-link">Kelola Aturan →</button>
       </section>
+
+      <!-- Form Simpan Tab Aktif dengan Tag & Kategori -->
+      <section id="saveTabSection" class="panel save-card">
+        <div class="save-header">
+          <h2 id="saveCardTitle">Simpan Tab Ini</h2>
+          <span id="savedStateBadge" class="state-note">Tab Aktif</span>
+        </div>
+
+        <p id="unsupportedTabMsg" class="muted" hidden>
+          Halaman internal browser tidak dapat disimpan ke bookmark.
+        </p>
+
+        <form id="saveTabForm" class="save-form">
+          <div class="field">
+            <label for="tabTitleInput">Judul (mendukung #tag di akhir judul)</label>
+            <input id="tabTitleInput" type="text" placeholder="Judul halaman..." required />
+          </div>
+
+          <p id="tabUrlDisplay" class="url-preview"></p>
+
+          <div class="field">
+            <label for="tabTagsInput">Tag (pisah koma atau klik cepat)</label>
+            <input id="tabTagsInput" type="text" placeholder="riset, keamanan, baca-nanti" />
+            <div id="quickTagList" class="tag-grid" aria-label="Pilih tag cepat"></div>
+          </div>
+
+          <div class="field">
+            <label for="tabCategorySelect">Kategori (opsional)</label>
+            <select id="tabCategorySelect">
+              <option value="">Tanpa kategori</option>
+            </select>
+          </div>
+
+          <div id="liveRulePreview" class="rule-preview">
+            Memeriksa aturan sortir yang cocok...
+          </div>
+
+          <button type="submit" id="saveTabBtn" class="btn-primary btn-full">
+            Simpan Bookmark
+          </button>
+          <p class="shortcut-hint">Pintasan: Alt+Shift+D · atau ketik #tag saat Ctrl+D</p>
+        </form>
+      </section>
+
       <section class="controls">
         <label class="toggle-row">
           <input type="checkbox" id="autoSortToggle" />
-          <span>Sortir otomatis saat tambah bookmark</span>
+          <span>Sortir otomatis saat tambah via Ctrl+D</span>
         </label>
         <div class="actions">
-          <button type="button" id="previewBtn" class="btn-primary">Pratinjau &amp; Sortir</button>
+          <button type="button" id="previewBtn" class="btn-secondary">Pratinjau &amp; Sortir</button>
           <button type="button" id="scanDupBtn" class="btn-secondary">Cek Duplikat</button>
         </div>
         <button type="button" id="openManagerFullBtn" class="btn-outline-full">
           Buka Pengaturan Aturan, Tag &amp; Impor/Ekspor
         </button>
       </section>
+
       <section id="previewSection" class="panel" hidden>
         <h2 id="previewTitle">Pratinjau Perubahan</h2>
         <div id="previewList" class="list"></div>
@@ -816,6 +1032,7 @@ function createPopupHtml(): string {
           <button type="button" id="cancelPreviewBtn" class="btn-secondary">Batal</button>
         </div>
       </section>
+
       <p id="statusMsg" class="status" role="status"></p>
     </main>
     <script type="module" src="popup.js"></script>
@@ -825,34 +1042,52 @@ function createPopupHtml(): string {
 }
 
 function createPopupCss(): string {
-  return `body { margin: 0; font-family: system-ui, -apple-system, sans-serif; width: 360px; color: #0f172a; background: #f8fafc; }
-.shell { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.topbar { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px; }
+  return `body { margin: 0; font-family: system-ui, -apple-system, sans-serif; width: 380px; color: #0f172a; background: #f8fafc; }
+* { box-sizing: border-box; }
+.shell { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.topbar { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; }
 .topbar h1 { margin: 0; font-size: 16px; font-weight: 700; }
 .privacy-note { font-size: 11px; color: #475569; }
 .summary-bar { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #475569; }
 .btn-link { background: none; border: none; padding: 0; color: #2563eb; font-size: 12px; font-weight: 600; cursor: pointer; }
 .btn-link:hover { text-decoration: underline; }
-.toggle-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-.actions { display: flex; gap: 8px; margin-top: 10px; }
-button { padding: 8px 12px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+.panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+.panel h2 { margin: 0; font-size: 13px; font-weight: 700; color: #0f172a; }
+.save-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.state-note { font-size: 11px; font-weight: 600; color: #2563eb; }
+.state-note.saved { color: #047857; }
+.save-form { display: flex; flex-direction: column; gap: 8px; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 11px; font-weight: 600; color: #475569; }
+.field input, .field select { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; color: #0f172a; background: #fff; }
+.field input:focus, .field select:focus { outline: 2px solid #2563eb; outline-offset: -1px; }
+.url-preview { margin: 0; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag-grid { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.tag-btn { padding: 3px 7px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, monospace; border: 1px solid #cbd5e1; border-radius: 4px; background: #f8fafc; color: #334155; cursor: pointer; font-weight: 500; }
+.tag-btn.active { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; font-weight: 600; }
+.rule-preview { padding: 7px 9px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 11px; color: #334155; line-height: 1.4; }
+.rule-preview.matched { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.shortcut-hint { margin: 0; font-size: 10.5px; color: #64748b; text-align: center; }
+.muted { margin: 4px 0 0; font-size: 12px; color: #64748b; }
+.toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+.actions { display: flex; gap: 8px; margin-top: 8px; }
+button { padding: 8px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
 .actions button { flex: 1; }
+.btn-full { width: 100%; }
 .btn-primary { background: #2563eb; color: #fff; }
 .btn-primary:hover { background: #1d4ed8; }
 .btn-secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
 .btn-secondary:hover { background: #f1f5f9; }
 .btn-outline-full { width: 100%; margin-top: 8px; background: #ffffff; color: #1e293b; border-color: #cbd5e1; font-size: 12px; }
 .btn-outline-full:hover { background: #f1f5f9; }
-.panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
-.panel h2 { margin: 0 0 8px; font-size: 13px; }
-.list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; max-height: 180px; overflow-y: auto; }
+.list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; max-height: 150px; overflow-y: auto; margin-top: 8px; }
 .preview-item { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
-.status { margin: 0; font-size: 12px; color: #334155; }
+.status { margin: 0; font-size: 12px; color: #0f172a; font-weight: 500; }
 `;
 }
 
 function createPopupJs(): string {
-  return `import { findDuplicateGroups, matchRule } from './rules-engine.js';
+  return `import { extractHashtagsFromTitle, findDuplicateGroups, matchRule } from './rules-engine.js';
 
 const ruleCountSummary = document.getElementById('ruleCountSummary');
 const openOptionsBtn = document.getElementById('openOptionsBtn');
@@ -866,7 +1101,24 @@ const confirmApplyBtn = document.getElementById('confirmApplyBtn');
 const cancelPreviewBtn = document.getElementById('cancelPreviewBtn');
 const statusMsg = document.getElementById('statusMsg');
 
+// Active-tab save elements
+const saveCardTitle = document.getElementById('saveCardTitle');
+const savedStateBadge = document.getElementById('savedStateBadge');
+const unsupportedTabMsg = document.getElementById('unsupportedTabMsg');
+const saveTabForm = document.getElementById('saveTabForm');
+const tabTitleInput = document.getElementById('tabTitleInput');
+const tabUrlDisplay = document.getElementById('tabUrlDisplay');
+const tabTagsInput = document.getElementById('tabTagsInput');
+const quickTagList = document.getElementById('quickTagList');
+const tabCategorySelect = document.getElementById('tabCategorySelect');
+const liveRulePreview = document.getElementById('liveRulePreview');
+const saveTabBtn = document.getElementById('saveTabBtn');
+
 let pendingMoves = [];
+let loadedRules = [];
+let knownTags = [];
+let activeTabUrl = '';
+let existingBookmarkId = null;
 
 function openOptionsTab() {
   chrome.runtime.openOptionsPage();
@@ -875,32 +1127,209 @@ function openOptionsTab() {
 openOptionsBtn.addEventListener('click', openOptionsTab);
 openManagerFullBtn.addEventListener('click', openOptionsTab);
 
+function parseTagsInput() {
+  return Array.from(
+    new Set(
+      String(tabTagsInput.value || '')
+        .split(',')
+        .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+        .filter(Boolean)
+    )
+  );
+}
+
+function renderQuickTags() {
+  quickTagList.replaceChildren();
+  const activeSet = new Set(parseTagsInput());
+  for (const tag of knownTags.slice(0, 8)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = activeSet.has(tag) ? 'tag-btn active' : 'tag-btn';
+    btn.textContent = '#' + tag;
+    btn.addEventListener('click', () => {
+      const current = new Set(parseTagsInput());
+      if (current.has(tag)) current.delete(tag);
+      else current.add(tag);
+      tabTagsInput.value = Array.from(current).join(', ');
+      renderQuickTags();
+      updateLiveRulePreview();
+    });
+    quickTagList.appendChild(btn);
+  }
+}
+
+function updateLiveRulePreview() {
+  if (!activeTabUrl) return;
+  const { cleanTitle, extractedTags } = extractHashtagsFromTitle(tabTitleInput.value);
+  const allTags = Array.from(new Set([...parseTagsInput(), ...extractedTags]));
+  const matched = matchRule(
+    {
+      title: cleanTitle || tabTitleInput.value,
+      url: activeTabUrl,
+      tags: allTags,
+      category: tabCategorySelect.value,
+    },
+    loadedRules
+  );
+
+  if (matched && matched.targetFolderPath) {
+    liveRulePreview.className = 'rule-preview matched';
+    liveRulePreview.textContent =
+      'Cocok aturan "' + matched.name + '" → Folder: ' + matched.targetFolderPath;
+  } else {
+    liveRulePreview.className = 'rule-preview';
+    liveRulePreview.textContent =
+      'Belum ada aturan cocok → akan disimpan di Bookmark Bar (Anda bisa menambahkan tag di atas).';
+  }
+}
+
+async function initActiveTabForm(categories, metadata) {
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.url || !/^https?:\\/\\//i.test(tab.url)) {
+      saveTabForm.hidden = true;
+      unsupportedTabMsg.hidden = false;
+      savedStateBadge.textContent = 'Halaman Internal';
+      return;
+    }
+
+    activeTabUrl = tab.url;
+    tabUrlDisplay.textContent = tab.url;
+    tabUrlDisplay.title = tab.url;
+    tabTitleInput.value = tab.title || tab.url;
+
+    // Populate categories safely
+    tabCategorySelect.replaceChildren();
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = 'Tanpa kategori';
+    tabCategorySelect.appendChild(emptyOpt);
+    for (const cat of categories) {
+      const opt = document.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      tabCategorySelect.appendChild(opt);
+    }
+
+    // Detect whether this URL is already bookmarked
+    const matches = await chrome.bookmarks.search({ url: activeTabUrl });
+    if (matches && matches.length > 0) {
+      const existing = matches[0];
+      existingBookmarkId = existing.id;
+      tabTitleInput.value = existing.title || tabTitleInput.value;
+      const meta = metadata[existing.id] || { tags: [], category: '' };
+      if (Array.isArray(meta.tags) && meta.tags.length > 0) {
+        tabTagsInput.value = meta.tags.join(', ');
+      }
+      if (meta.category) {
+        tabCategorySelect.value = meta.category;
+      }
+      saveCardTitle.textContent = 'Edit Bookmark Tab Ini';
+      savedStateBadge.textContent = 'Sudah Tersimpan';
+      savedStateBadge.className = 'state-note saved';
+      saveTabBtn.textContent = 'Perbarui Tag & Sortir';
+    }
+
+    renderQuickTags();
+    updateLiveRulePreview();
+  } catch {
+    saveTabForm.hidden = true;
+    unsupportedTabMsg.hidden = false;
+    unsupportedTabMsg.textContent = 'Tidak dapat membaca tab aktif.';
+  }
+}
+
+tabTitleInput.addEventListener('input', updateLiveRulePreview);
+tabTagsInput.addEventListener('input', () => {
+  renderQuickTags();
+  updateLiveRulePreview();
+});
+tabCategorySelect.addEventListener('change', updateLiveRulePreview);
+
+saveTabForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!activeTabUrl) return;
+  saveTabBtn.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'SAVE_ACTIVE_TAB_BOOKMARK',
+      payload: {
+        existingId: existingBookmarkId,
+        title: tabTitleInput.value.trim() || activeTabUrl,
+        url: activeTabUrl,
+        tags: parseTagsInput(),
+        category: tabCategorySelect.value,
+        applyRule: true,
+      },
+    });
+
+    if (!response || !response.ok) {
+      statusMsg.textContent = response?.error || 'Gagal menyimpan bookmark.';
+      return;
+    }
+
+    existingBookmarkId = response.id;
+    tabTitleInput.value = response.title;
+    tabTagsInput.value = (response.tags || []).join(', ');
+    knownTags = Array.from(new Set([...knownTags, ...(response.tags || [])]));
+    saveCardTitle.textContent = 'Edit Bookmark Tab Ini';
+    savedStateBadge.textContent = 'Sudah Tersimpan';
+    savedStateBadge.className = 'state-note saved';
+    saveTabBtn.textContent = 'Perbarui Tag & Sortir';
+    renderQuickTags();
+    updateLiveRulePreview();
+
+    statusMsg.textContent = response.matchedRuleName
+      ? (response.updated ? 'Diperbarui' : 'Tersimpan') +
+        ' di "' + response.folderPath + '" (Aturan: ' + response.matchedRuleName + ').'
+      : (response.updated ? 'Tag & bookmark diperbarui' : 'Bookmark disimpan') +
+        ' di "' + response.folderPath + '".';
+  } catch {
+    statusMsg.textContent = 'Gagal berkomunikasi dengan service worker lokal.';
+  } finally {
+    saveTabBtn.disabled = false;
+  }
+});
+
 async function init() {
   try {
     const stored = await chrome.storage.local.get([
       'bookmark_rules_settings',
       'bookmark_rules_list',
+      'bookmark_rules_categories',
+      'bookmark_rules_tags',
+      'bookmark_rules_metadata',
     ]);
     let rules = stored.bookmark_rules_list;
     let settings = stored.bookmark_rules_settings || { autoSortOnCreate: false };
+    let categories = Array.isArray(stored.bookmark_rules_categories) ? stored.bookmark_rules_categories : [];
+    let tags = Array.isArray(stored.bookmark_rules_tags) ? stored.bookmark_rules_tags : [];
+    const metadata = stored.bookmark_rules_metadata || {};
 
     if (!Array.isArray(rules)) {
       const res = await fetch(chrome.runtime.getURL('default-rules.json'));
       const defaults = await res.json();
       rules = defaults.rules || [];
       settings = defaults.settings || { autoSortOnCreate: false };
+      categories = defaults.categories || [];
+      tags = defaults.tags || [];
       await chrome.storage.local.set({
         bookmark_rules_list: rules,
         bookmark_rules_settings: settings,
         bookmark_rules_aliases: defaults.domainAliases || [],
-        bookmark_rules_categories: defaults.categories || [],
-        bookmark_rules_tags: defaults.tags || [],
+        bookmark_rules_categories: categories,
+        bookmark_rules_tags: tags,
       });
     }
 
+    loadedRules = rules;
+    knownTags = tags;
     autoToggle.checked = Boolean(settings.autoSortOnCreate);
     const activeCount = rules.filter((r) => r.enabled).length;
     ruleCountSummary.textContent = activeCount + ' aturan aktif (' + rules.length + ' total)';
+
+    await initActiveTabForm(categories, metadata);
   } catch {
     statusMsg.textContent = 'Gagal memuat konfigurasi lokal.';
   }
@@ -1034,7 +1463,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findDuplicateGroups, matchAllRules, matchRule, parseUrl, validateRuleset } from '../rules-engine.js';
+import {
+  extractHashtagsFromTitle,
+  findDuplicateGroups,
+  matchAllRules,
+  matchRule,
+  parseUrl,
+  validateRuleset,
+} from '../rules-engine.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let passed = 0;
@@ -1045,11 +1481,12 @@ function runCheck(name, fn) {
   console.log('OK:', name);
 }
 
-runCheck('manifest.json valid Manifest V3 dengan options_ui & izin minimal', () => {
+runCheck('manifest.json valid Manifest V3 dengan options_ui, pintasan keyboard & izin minimal', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ['bookmarks', 'storage']);
+  assert.deepEqual(manifest.permissions, ['bookmarks', 'storage', 'activeTab']);
   assert.equal(manifest.options_ui?.page, 'options.html');
+  assert.ok(manifest.commands?._execute_action?.suggested_key?.default);
   assert.equal(manifest.host_permissions, undefined);
   assert.ok(manifest.content_security_policy.extension_pages.includes("connect-src 'none'"));
 });
@@ -1060,6 +1497,18 @@ runCheck('popup.html dan options.html mematuhi CSP Manifest V3 (tanpa inline scr
     assert.ok(!/<script(?![^>]*\\bsrc=)/i.test(html), 'Inline <script> dilarang di ' + page);
     assert.ok(!/\\son\\w+=/i.test(html), 'Inline event handler dilarang di ' + page);
   }
+  const popupHtml = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  assert.ok(popupHtml.includes('id="saveTabForm"'), 'Form simpan tab aktif wajib tersedia di popup.html');
+});
+
+runCheck('rules-engine.js mengekstrak #tag dari judul tanpa merusak nomor isu seperti PR #482', () => {
+  const res1 = extractHashtagsFromTitle('Artikel Privasi Browser #riset #keamanan');
+  assert.equal(res1.cleanTitle, 'Artikel Privasi Browser');
+  assert.deepEqual(res1.extractedTags, ['riset', 'keamanan']);
+
+  const res2 = extractHashtagsFromTitle('PR #482: Optimasi Manifest V3 #review-kode');
+  assert.equal(res2.cleanTitle, 'PR #482: Optimasi Manifest V3');
+  assert.deepEqual(res2.extractedTags, ['review-kode']);
 });
 
 runCheck('rules-engine.js menghapus parameter pelacak dan menolak URL internal', () => {
@@ -1113,11 +1562,15 @@ function createReadmeMd(): string {
 Ekstensi Manifest V3 yang berjalan 100% lokal tanpa pelacakan dan tanpa koneksi jaringan eksternal.
 
 ## Cara Memasang di Google Chrome / Brave Browser
-1. Ekstrak file ZIP ini ke folder lokal di komputer Anda.
+1. Ekstrak file ZIP ini — seluruh berkas akan tersusun rapi di dalam satu folder \`bookmark-rules-extension/\`.
 2. Buka \`chrome://extensions\` (di Chrome) atau \`brave://extensions\` (di Brave).
 3. Aktifkan **Developer mode** di pojok kanan atas.
-4. Klik **Load unpacked** lalu pilih folder hasil ekstrak ini.
+4. Klik **Load unpacked** lalu pilih folder \`bookmark-rules-extension/\` hasil ekstrak.
 5. Sematkan ikon **Bookmark Rules** di toolbar browser.
+
+## Dua Cara Menambah Tag Saat Mem-bookmark
+1. **Lewat Popup Ekstensi (Pintasan \`Alt+Shift+D\`)**: Klik ikon **Bookmark Rules** di toolbar (atau tekan \`Alt+Shift+D\`), pilih tag cepat atau ketik tag/kategori, lihat pratinjau folder tujuan secara langsung, lalu klik **Simpan Bookmark**. Jika halaman sudah pernah disimpan, popup otomatis masuk mode edit tag tanpa membuat duplikat.
+2. **Lewat Bintang Bawaan Browser (\`Ctrl+D\`)**: Tambahkan \`#tag\` di akhir judul bookmark (contoh: \`Panduan Privasi #keamanan #riset\`). Ekstensi otomatis memisahkan tag ke penyimpanan lokal, merapikan judul bookmark, dan menyortirnya ke folder yang cocok.
 
 ## Cara Mengatur Aturan, Tag, Duplikat, dan Impor/Ekspor di Ekstensi
 - Klik ikon **Bookmark Rules** di toolbar browser, lalu klik **Kelola Aturan →** atau tombol **Buka Pengaturan Aturan, Tag & Impor/Ekspor** (bisa juga lewat klik kanan ikon ekstensi → **Options / Opsi**).
@@ -1130,7 +1583,7 @@ node tests/extension-self-test.mjs
 \`\`\`
 
 ## Keamanan & Privasi
-- Izin minimal: hanya \`bookmarks\` dan \`storage\`.
+- Izin minimal: hanya \`bookmarks\`, \`storage\`, dan \`activeTab\` (hanya membaca URL tab aktif tepat saat Anda membuka popup).
 - Content Security Policy: \`connect-src 'none'\` (memblokir seluruh panggilan jaringan eksternal).
 - Tidak mengumpulkan, mencatat, atau mengirim data pengguna ke pihak mana pun.
 `;

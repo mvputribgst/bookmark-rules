@@ -6,7 +6,7 @@ import type {
   SortPlan,
   SortRule,
 } from '../types/bookmark';
-import { findMatchingRule, normalizeFolderPath } from './ruleEngine';
+import { extractHashtagsFromTitle, findMatchingRule, normalizeFolderPath } from './ruleEngine';
 
 export interface BookmarkStoreState {
   folders: BookmarkFolder[];
@@ -168,12 +168,21 @@ export function createBookmarkWithAutoSort(
   rules: SortRule[],
   settings: ExtensionSettings,
 ): CreateBookmarkOutcome {
+  const { cleanTitle, extractedTags } = extractHashtagsFromTitle(input.title);
+  const combinedTags = Array.from(
+    new Set(
+      [...input.tags, ...extractedTags]
+        .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+
   const initialBookmark: BookmarkItem = {
     id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title: input.title.trim(),
+    title: cleanTitle,
     url: input.url.trim(),
     folderId: input.folderId || settings.defaultInboxFolderId,
-    tags: Array.from(new Set(input.tags.map((t) => t.trim().toLowerCase()).filter(Boolean))),
+    tags: combinedTags,
     category: input.category.trim(),
     dateAdded: Date.now(),
   };

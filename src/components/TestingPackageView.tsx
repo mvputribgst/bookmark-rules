@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, Download, FileDown, Play, ShieldCheck, XCircle } from 'lucide-react';
 import {
   EXTENSION_TEST_DEFINITIONS,
   runExtensionTestSuite,
 } from '../engine/extensionTests';
+import { extractHashtagsFromTitle, findMatchingRule } from '../engine/ruleEngine';
 import {
   auditExtensionManifest,
   buildExtensionPackageFiles,
   CHROME_BRAVE_MANIFEST,
+  EXTENSION_ZIP_ROOT_FOLDER,
 } from '../extension/manifestTemplate';
 import type {
   DomainAlias,
@@ -29,6 +31,12 @@ interface TestingPackageViewProps {
   sortPlan: SortPlan;
   duplicateCount: number;
   onToggleAutoSort: (enabled: boolean) => void;
+  onSaveFromPopup: (input: {
+    title: string;
+    url: string;
+    tags: string[];
+    category: string;
+  }) => void;
   onOpenSortPreview: () => void;
   onNavigateRules: () => void;
   onNavigateDuplicates: () => void;
@@ -45,6 +53,7 @@ export function TestingPackageView({
   sortPlan,
   duplicateCount,
   onToggleAutoSort,
+  onSaveFromPopup,
   onOpenSortPreview,
   onNavigateRules,
   onNavigateDuplicates,
@@ -54,6 +63,68 @@ export function TestingPackageView({
   const [results, setResults] = useState<TestCaseResult[]>([]);
   const [running, setRunning] = useState(false);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
+
+  // Interactive 360px popup simulator state ("Simpan Tab Ini + Tag")
+  const [simTitle, setSimTitle] = useState('Panduan Zero-Trust Ekstensi Chrome');
+  const [simUrl, setSimUrl] = useState('https://security.example.dev/articles/zero-trust-mv3');
+  const [simTagsInput, setSimTagsInput] = useState('keamanan');
+  const [simCategory, setSimCategory] = useState('');
+  const [simFeedback, setSimFeedback] = useState<string | null>(null);
+
+  const simParsedTags = useMemo(() => {
+    const typed = simTagsInput
+      .split(',')
+      .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+      .filter(Boolean);
+    const fromTitle = extractHashtagsFromTitle(simTitle).extractedTags;
+    return Array.from(new Set([...typed, ...fromTitle]));
+  }, [simTagsInput, simTitle]);
+
+  const simMatchedRule = useMemo(() => {
+    const clean = extractHashtagsFromTitle(simTitle).cleanTitle || simTitle;
+    return findMatchingRule(
+      {
+        id: 'sim-active-tab',
+        title: clean,
+        url: simUrl,
+        folderId: settings.defaultInboxFolderId,
+        tags: simParsedTags,
+        category: simCategory,
+        dateAdded: Date.now(),
+      },
+      rules,
+    );
+  }, [simTitle, simUrl, simParsedTags, simCategory, rules, settings.defaultInboxFolderId]);
+
+  const handleToggleSimTag = (tag: string) => {
+    const typed = simTagsInput
+      .split(',')
+      .map((t) => t.trim().replace(/^#/, '').toLowerCase())
+      .filter(Boolean);
+    const set = new Set(typed);
+    if (set.has(tag)) set.delete(tag);
+    else set.add(tag);
+    setSimTagsInput(Array.from(set).join(', '));
+  };
+
+  const handleSimSaveSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!simUrl.trim() || !/^https?:\/\//i.test(simUrl.trim())) {
+      setSimFeedback('Masukkan URL http:// atau https:// yang valid.');
+      return;
+    }
+    onSaveFromPopup({
+      title: simTitle.trim() || simUrl.trim(),
+      url: simUrl.trim(),
+      tags: simParsedTags,
+      category: simCategory,
+    });
+    setSimFeedback(
+      simMatchedRule
+        ? `Tersimpan & diarahkan ke "${simMatchedRule.targetFolderPath}" (Aturan: ${simMatchedRule.name}).`
+        : 'Tersimpan ke Inbox Bookmark bersama tag lokal Anda.',
+    );
+  };
 
   const manifestChecks = useMemo(() => auditExtensionManifest(), []);
 
@@ -107,7 +178,9 @@ export function TestingPackageView({
   };
 
   const handleDownloadExtensionZip = () => {
-    const zipBytes = buildZipArchive(packageFiles);
+    const zipBytes = buildZipArchive(packageFiles, {
+      rootFolder: EXTENSION_ZIP_ROOT_FOLDER,
+    });
     const buffer = zipBytes.buffer.slice(
       zipBytes.byteOffset,
       zipBytes.byteOffset + zipBytes.byteLength,
@@ -120,7 +193,7 @@ export function TestingPackageView({
     a.click();
     URL.revokeObjectURL(url);
     setDownloadStatus(
-      `Berhasil membuat paket ZIP (${packageFiles.length} berkas Manifest V3 termasuk skrip uji mandiri, ${(zipBytes.length / 1024).toFixed(1)} KB).`,
+      `Berhasil membuat paket ZIP (${packageFiles.length} berkas tersusun dalam folder "${EXTENSION_ZIP_ROOT_FOLDER}/", ${(zipBytes.length / 1024).toFixed(1)} KB).`,
     );
   };
 
@@ -390,14 +463,15 @@ export function TestingPackageView({
                   <span className="font-mono text-slate-800">
                     bookmark-rules-chrome-brave-mv3.zip
                   </span>{' '}
-                  ke folder lokal.
+                  — seluruh berkas otomatis tersusun dalam satu folder{' '}
+                  <span className="font-mono text-slate-800">{EXTENSION_ZIP_ROOT_FOLDER}/</span>.
                 </li>
                 <li>
                   (Opsional) Jalankan{' '}
                   <span className="font-mono text-slate-800">
                     node tests/extension-self-test.mjs
                   </span>{' '}
-                  untuk memverifikasi integritas lokal sebelum pemasangan.
+                  di dalam folder tersebut untuk memverifikasi integritas lokal sebelum pemasangan.
                 </li>
                 <li>
                   Buka <span className="font-mono text-slate-800">chrome://extensions</span>{' '}
@@ -406,7 +480,8 @@ export function TestingPackageView({
                 </li>
                 <li>
                   Aktifkan <strong>Developer mode</strong> lalu klik <strong>Load unpacked</strong>{' '}
-                  dan pilih folder hasil ekstrak.
+                  dan pilih folder{' '}
+                  <span className="font-mono text-slate-800">{EXTENSION_ZIP_ROOT_FOLDER}</span>.
                 </li>
                 <li>
                   Klik ikon <strong>Bookmark Rules</strong> di toolbar lalu klik{' '}
@@ -462,7 +537,7 @@ export function TestingPackageView({
               </p>
             </div>
 
-            <div className="mx-auto w-full max-w-[360px] border border-slate-300 rounded-lg bg-slate-50 shadow-sm overflow-hidden">
+            <div className="mx-auto w-full max-w-[380px] border border-slate-300 rounded-lg bg-slate-50 shadow-sm overflow-hidden">
               <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-baseline justify-between">
                 <span className="font-display text-sm font-bold text-slate-900">
                   Bookmark Rules
@@ -471,8 +546,133 @@ export function TestingPackageView({
               </div>
 
               <div className="p-4 space-y-3">
-                <label className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white border border-slate-200 rounded-md text-xs text-slate-800 cursor-pointer">
-                  <span className="font-medium">Sortir otomatis saat tambah</span>
+                {/* Interactive Save Active Tab Card */}
+                <form
+                  onSubmit={handleSimSaveSubmit}
+                  className="bg-white border border-slate-200 rounded-md p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900">Simpan Tab Ini</span>
+                    <span className="font-mono text-[10px] text-blue-700 font-medium">
+                      Alt+Shift+D
+                    </span>
+                  </div>
+
+                  <div>
+                    <label htmlFor="sim-tab-title" className="block text-[11px] text-slate-600">
+                      Judul (mendukung #tag di akhir judul)
+                    </label>
+                    <input
+                      id="sim-tab-title"
+                      type="text"
+                      value={simTitle}
+                      onChange={(e) => {
+                        setSimTitle(e.target.value);
+                        setSimFeedback(null);
+                      }}
+                      className="mt-1 w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="sim-tab-url" className="block text-[11px] text-slate-600">
+                      URL Tab Aktif
+                    </label>
+                    <input
+                      id="sim-tab-url"
+                      type="text"
+                      value={simUrl}
+                      onChange={(e) => {
+                        setSimUrl(e.target.value);
+                        setSimFeedback(null);
+                      }}
+                      className="mt-1 w-full px-2.5 py-1.5 font-mono text-[11px] text-slate-700 border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="sim-tab-tags" className="block text-[11px] text-slate-600">
+                      Tag (pisah koma atau klik cepat)
+                    </label>
+                    <input
+                      id="sim-tab-tags"
+                      type="text"
+                      value={simTagsInput}
+                      onChange={(e) => {
+                        setSimTagsInput(e.target.value);
+                        setSimFeedback(null);
+                      }}
+                      placeholder="riset, keamanan"
+                      className="mt-1 w-full px-2.5 py-1.5 font-mono text-xs border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {tags.slice(0, 6).map((t) => {
+                        const active = simParsedTags.includes(t);
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => handleToggleSimTag(t)}
+                            className={`px-1.5 py-0.5 font-mono text-[10px] rounded border transition-colors ${
+                              active
+                                ? 'bg-blue-50 border-blue-600 text-blue-700 font-semibold'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            #{t}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="sim-tab-cat" className="block text-[11px] text-slate-600">
+                      Kategori (opsional)
+                    </label>
+                    <select
+                      id="sim-tab-cat"
+                      value={simCategory}
+                      onChange={(e) => setSimCategory(e.target.value)}
+                      className="mt-1 w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="">Tanpa kategori</option>
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <p
+                    className={`px-2.5 py-1.5 rounded border text-[11px] ${
+                      simMatchedRule
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {simMatchedRule
+                      ? `Cocok aturan "${simMatchedRule.name}" → ${simMatchedRule.targetFolderPath}`
+                      : 'Belum ada aturan cocok → simpan di Inbox Bookmark'}
+                  </p>
+
+                  <button
+                    type="submit"
+                    className="w-full px-3 py-2 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700"
+                  >
+                    Simpan Tab ke Bookmark
+                  </button>
+
+                  {simFeedback && (
+                    <p role="status" className="text-[11px] font-medium text-emerald-700">
+                      {simFeedback}
+                    </p>
+                  )}
+                </form>
+
+                <label className="flex items-center justify-between gap-3 px-3 py-2 bg-white border border-slate-200 rounded-md text-xs text-slate-800 cursor-pointer">
+                  <span className="font-medium">Sortir otomatis saat Ctrl+D</span>
                   <input
                     type="checkbox"
                     checked={settings.autoSortOnCreate}
@@ -482,7 +682,7 @@ export function TestingPackageView({
                   />
                 </label>
 
-                <div className="grid grid-cols-2 gap-2 text-xs bg-white border border-slate-200 rounded-md p-3">
+                <div className="grid grid-cols-2 gap-2 text-xs bg-white border border-slate-200 rounded-md p-2.5">
                   <div>
                     <p className="text-slate-500">Siap dipindah</p>
                     <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-blue-600">
@@ -501,7 +701,7 @@ export function TestingPackageView({
                   <button
                     type="button"
                     onClick={onOpenSortPreview}
-                    className="flex-1 px-3 py-2 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 whitespace-nowrap"
+                    className="flex-1 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
                   >
                     Pratinjau &amp; Sortir
                   </button>

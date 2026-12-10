@@ -552,6 +552,29 @@ export default function App() {
               sortPlan={sortPlan}
               duplicateCount={duplicateGroups.length}
               onToggleAutoSort={handleToggleAutoSort}
+              onSaveFromPopup={(input) => {
+                const outcome = createBookmarkWithAutoSort(
+                  { folders: workspace.folders, bookmarks: workspace.bookmarks },
+                  {
+                    ...input,
+                    folderId: workspace.settings.defaultInboxFolderId,
+                  },
+                  workspace.rules,
+                  { ...workspace.settings, autoSortOnCreate: true },
+                );
+                setWorkspace((prev) => ({
+                  ...prev,
+                  folders: outcome.nextState.folders,
+                  bookmarks: outcome.nextState.bookmarks,
+                  tags: Array.from(new Set([...prev.tags, ...outcome.created.tags])),
+                  dailySortStats: outcome.autoSortedByRule
+                    ? recordSortActivity(prev.dailySortStats, { auto: 1 })
+                    : prev.dailySortStats,
+                }));
+                if (outcome.autoSortedByRule) {
+                  setLastHistory(outcome.historyEntry);
+                }
+              }}
               onOpenSortPreview={() => setSortModalOpen(true)}
               onNavigateRules={() => setActiveTab('rules')}
               onNavigateDuplicates={() => setActiveTab('duplicates')}

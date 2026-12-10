@@ -31,21 +31,58 @@ function writeUint32(view: DataView, offset: number, value: number) {
   view.setUint32(offset, value, true);
 }
 
+export interface ZipArchiveOptions {
+  /** Optional single top-level directory name inside the ZIP so extraction never scatters loose files. */
+  rootFolder?: string;
+}
+
 /**
  * Pure TypeScript zero-dependency Store-mode ZIP archive builder (PKZIP 2.0 compatible).
  * Produces valid .zip files readable by Windows Explorer, macOS Archive Utility, unzip, and Chrome/Brave.
  */
-export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
+export function buildZipArchive(
+  entries: ZipFileEntry[],
+  options: ZipArchiveOptions = {},
+): Uint8Array {
   const encoder = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
-  for (const entry of entries) {
+  const cleanRoot = options.rootFolder
+    ? options.rootFolder.replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/')
+    : '';
+
+  // Normalize file entries under optional rootFolder and collect unique parent directory entries
+  const normalizedFiles = entries.map((entry) => {
+    const cleanName = entry.name.replace(/^\/+/, '').replace(/\/{2,}/g, '/');
+    return {
+      name: cleanRoot ? `${cleanRoot}/${cleanName}` : cleanName,
+      content: entry.content,
+      isDir: false,
+    };
+  });
+
+  const dirSet = new Set<string>();
+  for (const file of normalizedFiles) {
+    const segments = file.name.split('/');
+    for (let i = 1; i < segments.length; i++) {
+      dirSet.add(`${segments.slice(0, i).join('/')}/`);
+    }
+  }
+
+  const orderedEntries: Array<{ name: string; content: string | Uint8Array; isDir: boolean }> = [
+    ...Array.from(dirSet)
+      .sort((a, b) => a.localeCompare(b))
+      .map((dirName) => ({ name: dirName, content: new Uint8Array(0), isDir: true })),
+    ...normalizedFiles,
+  ];
+
+  for (const entry of orderedEntries) {
     const nameBytes = encoder.encode(entry.name);
     const dataBytes =
       typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content;
-    const checksum = crc32(dataBytes);
+    const checksum = entry.isDir ? 0 : crc32(dataBytes);
     const size = dataBytes.length;
 
     // Local File Header (30 bytes + nameBytes + dataBytes)
@@ -84,7 +121,8 @@ export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
     writeUint16(centralView, 32, 0);
     writeUint16(centralView, 34, 0);
     writeUint16(centralView, 36, 0);
-    writeUint32(centralView, 38, 0);
+    // External file attributes: DOS directory bit (0x10) for folders, archive bit (0x20) for files
+    writeUint32(centralView, 38, entry.isDir ? 0x10 : 0x20);
     writeUint32(centralView, 42, offset);
     centralHeader.set(nameBytes, 46);
 
@@ -100,8 +138,8 @@ export function buildZipArchive(entries: ZipFileEntry[]): Uint8Array {
   writeUint32(eocdView, 0, 0x06054b50); // EOCD signature
   writeUint16(eocdView, 4, 0);
   writeUint16(eocdView, 6, 0);
-  writeUint16(eocdView, 8, entries.length);
-  writeUint16(eocdView, 10, entries.length);
+  writeUint16(eocdView, 8, orderedEntries.length);
+  writeUint16(eocdView, 10, orderedEntries.length);
   writeUint32(eocdView, 12, centralDirectorySize);
   writeUint32(eocdView, 16, offset);
   writeUint16(eocdView, 20, 0);

@@ -7,7 +7,11 @@ import {
   SEED_SETTINGS,
   SEED_TAGS,
 } from '../data/seedData';
-import { auditExtensionManifest, buildExtensionPackageFiles } from '../extension/manifestTemplate';
+import {
+  auditExtensionManifest,
+  buildExtensionPackageFiles,
+  EXTENSION_ZIP_ROOT_FOLDER,
+} from '../extension/manifestTemplate';
 import type { BookmarkItem, SortRule, TestCaseResult } from '../types/bookmark';
 import { buildZipArchive } from '../utils/zipBuilder';
 import { detectDuplicates } from './duplicateDetector';
@@ -26,6 +30,7 @@ import {
 import { validateMv3ExtensionBundle } from './mv3Validator';
 import {
   buildSortPlan,
+  extractHashtagsFromTitle,
   findMatchingRule,
   matchesDomainPattern,
   matchesPathPattern,
@@ -191,6 +196,47 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       assertCond(
         findMatchingRule(bmCat, SEED_RULES)?.targetFolderPath === 'Keuangan & Belanja',
         'Aturan kategori gagal',
+      );
+    },
+  },
+  {
+    id: 'rule-title-hashtag-extraction',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Mengekstrak #tag dari judul (Ctrl+D) tanpa merusak nomor isu seperti PR #482 & langsung menyortir',
+    run: () => {
+      const parsed = extractHashtagsFromTitle('PR #482: Audit Keamanan Ekstensi #keamanan #riset');
+      assertCond(
+        parsed.cleanTitle === 'PR #482: Audit Keamanan Ekstensi',
+        `Judul bersih salah: ${parsed.cleanTitle}`,
+      );
+      assertCond(
+        parsed.extractedTags.includes('keamanan') && parsed.extractedTags.includes('riset'),
+        'Tag keamanan & riset harus terekstrak',
+      );
+
+      const outcome = createBookmarkWithAutoSort(
+        { folders: SEED_FOLDERS, bookmarks: SEED_BOOKMARKS },
+        {
+          title: 'Catatan Arsitektur Lokal #keamanan',
+          url: 'https://catatan-pribadi.example/zero-trust',
+          folderId: 'folder-inbox',
+          tags: [],
+          category: '',
+        },
+        SEED_RULES,
+        { ...SEED_SETTINGS, autoSortOnCreate: true },
+      );
+      assertCond(
+        outcome.created.title === 'Catatan Arsitektur Lokal',
+        'Tag #keamanan harus dibersihkan dari judul bookmark',
+      );
+      assertCond(
+        outcome.created.tags.includes('keamanan'),
+        'Tag #keamanan harus tersimpan di metadata bookmark',
+      );
+      assertCond(
+        outcome.destinationFolderPath === 'Riset & Artikel',
+        `Harus otomatis masuk Riset & Artikel, dapat ${outcome.destinationFolderPath}`,
       );
     },
   },
@@ -663,7 +709,7 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
   {
     id: 'package-zip-builder',
     suite: 'Validasi Bundel MV3 & CSP',
-    name: 'Generator paket ekstensi menghasilkan arsip ZIP valid dengan signature PK\\x03\\x04 dan EOCD',
+    name: 'Generator paket ekstensi menghasilkan arsip ZIP valid dalam satu folder tunggal (bookmark-rules-extension/)',
     run: () => {
       const files = buildExtensionPackageFiles({
         rules: SEED_RULES,
@@ -672,11 +718,17 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
         domainAliases: SEED_DOMAIN_ALIASES,
         settings: SEED_SETTINGS,
       });
-      const zip = buildZipArchive(files);
+      const zip = buildZipArchive(files, { rootFolder: EXTENSION_ZIP_ROOT_FOLDER });
       assertCond(zip.length > 1000, 'Ukuran ZIP terlalu kecil');
       assertCond(
         zip[0] === 0x50 && zip[1] === 0x4b && zip[2] === 0x03 && zip[3] === 0x04,
         'Header lokal ZIP tidak valid',
+      );
+      const firstNameLen = zip[26] | (zip[27] << 8);
+      const firstName = new TextDecoder().decode(zip.subarray(30, 30 + firstNameLen));
+      assertCond(
+        firstName === `${EXTENSION_ZIP_ROOT_FOLDER}/`,
+        `Entri pertama ZIP seharusnya folder root "${EXTENSION_ZIP_ROOT_FOLDER}/", ditemukan "${firstName}"`,
       );
       const eocdPos = zip.length - 22;
       assertCond(

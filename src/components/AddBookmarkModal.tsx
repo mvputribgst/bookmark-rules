@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
-import { findMatchingRule } from '../engine/ruleEngine';
+import { extractHashtagsFromTitle, findMatchingRule } from '../engine/ruleEngine';
 import { parseAndNormalizeUrl } from '../engine/urlNormalizer';
 import type { BookmarkFolder, SortRule } from '../types/bookmark';
 
@@ -47,15 +47,18 @@ export function AddBookmarkModal({
     .map((t) => t.trim().replace(/^#/, '').toLowerCase())
     .filter(Boolean);
 
+  const { cleanTitle, extractedTags } = extractHashtagsFromTitle(title);
+  const effectiveTags = Array.from(new Set([...parsedTags, ...extractedTags]));
+
   const previewMatch =
     url.trim().length > 3
       ? findMatchingRule(
           {
             id: 'preview',
-            title: title || 'Bookmark Baru',
+            title: cleanTitle || 'Bookmark Baru',
             url: url.trim(),
             folderId,
-            tags: parsedTags,
+            tags: effectiveTags,
             category,
             dateAdded: Date.now(),
           },
@@ -142,9 +145,14 @@ export function AddBookmarkModal({
                 setTitle(e.target.value);
                 setError(null);
               }}
-              placeholder="Contoh: PR #510 Perbaikan Autentikasi"
+              placeholder="Contoh: Panduan Privasi Browser #keamanan"
               className="mt-1.5 w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
+            {extractedTags.length > 0 && (
+              <p className="mt-1 text-xs text-blue-700 font-mono">
+                Tag terdeteksi dari judul: {extractedTags.map((t) => `#${t}`).join(', ')}
+              </p>
+            )}
           </div>
 
           <div>
