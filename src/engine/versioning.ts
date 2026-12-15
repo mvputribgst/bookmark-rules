@@ -85,6 +85,25 @@ export function formatSemVer(semver: SemVer): string {
   return `${semver.major}.${semver.minor}.${semver.patch}`;
 }
 
+export function compareSemVer(a: string, b: string): number {
+  const va = parseSemVer(a);
+  const vb = parseSemVer(b);
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  return va.patch - vb.patch;
+}
+
+export function pickHigherSemVer(primary: string, candidate?: string | null): string {
+  const cleanPrimary = formatSemVer(parseSemVer(primary));
+  if (!candidate) return cleanPrimary;
+  try {
+    const cleanCandidate = formatSemVer(parseSemVer(candidate));
+    return compareSemVer(cleanCandidate, cleanPrimary) > 0 ? cleanCandidate : cleanPrimary;
+  } catch {
+    return cleanPrimary;
+  }
+}
+
 export function bumpSemVer(currentVersion: string, level: BumpLevel): string {
   const parsed = parseSemVer(currentVersion);
   if (level === 'none') return formatSemVer(parsed);

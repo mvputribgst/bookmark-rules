@@ -63,7 +63,7 @@ test('[Release Otomatis] Skrip build menghasilkan ZIP berfolder tunggal, checksu
   }
 });
 
-test('[Release Otomatis] Workflow GitHub Actions terkonfigurasi untuk SemVer, Keep a Changelog, dan GitHub Release latest', () => {
+test('[Release Otomatis] Workflow GitHub Actions terkonfigurasi tag-only SemVer, Keep a Changelog, dan GitHub Release latest tanpa commit balik ke main', () => {
   const workflowPath = path.resolve('.github', 'workflows', 'release-extension-latest.yml');
   assert.ok(fs.existsSync(workflowPath), 'Workflow release-extension-latest.yml harus ada');
 
@@ -71,10 +71,10 @@ test('[Release Otomatis] Workflow GitHub Actions terkonfigurasi untuk SemVer, Ke
   assert.ok(yaml.includes('branches:') && yaml.includes('- main'), 'Harus terpicu pada push ke main');
   assert.ok(yaml.includes('workflow_dispatch:'), 'Harus mendukung pemicu manual workflow_dispatch');
   assert.ok(yaml.includes('contents: write'), 'Harus memiliki izin contents: write untuk push tag & release');
-  assert.ok(yaml.includes('npm run release:bump'), 'Harus menghitung SemVer dan memperbarui CHANGELOG.md');
+  assert.ok(yaml.includes('npm run release:bump'), 'Harus menghitung SemVer dan menyusun catatan Keep a Changelog');
   assert.ok(yaml.includes('npm run build:extension'), 'Harus menjalankan npm run build:extension');
-  assert.ok(yaml.includes('CHANGELOG.md'), 'Harus meng-commit pembaruan CHANGELOG.md');
-  assert.ok(yaml.includes('chore(release):'), 'Harus menjaga agar commit release tidak memicu loop tak terbatas');
+  assert.ok(!yaml.includes('git commit'), 'Tidak boleh membuat commit bot balik ke branch main');
+  assert.ok(!yaml.includes('git push origin HEAD:main'), 'Tidak boleh mendorong commit balik ke branch main');
   assert.ok(yaml.includes('gh release upload'), 'Harus memperbarui aset release dengan --clobber');
   assert.ok(yaml.includes('--clobber'), 'Upload aset harus menimpa file lama dengan --clobber');
   assert.ok(yaml.includes('--latest'), 'Release SemVer terbaru harus ditandai sebagai --latest');

@@ -7,6 +7,7 @@ import {
   type CommitInput,
   determineReleasePlan,
   isAutomatedReleaseCommit,
+  pickHigherSemVer,
   type ReleasePlan,
   updateChangelogMarkdown,
 } from '../src/engine/versioning';
@@ -41,6 +42,19 @@ function readGitLatestSemVerTag(rootDir: string): string | null {
     return first || null;
   } catch {
     return null;
+  }
+}
+
+function hasFileChangedSinceTag(rootDir: string, sinceTag: string, relativePath: string): boolean {
+  try {
+    const diff = execFileSync('git', ['diff', '--name-only', `${sinceTag}..HEAD`, '--', relativePath], {
+      cwd: rootDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return diff.length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -85,19 +99,24 @@ export function runReleaseBump(options: RunReleaseBumpOptions = {}): RunReleaseB
 
   const packageRaw = fs.readFileSync(packageJsonPath, 'utf8');
   const packageJson = JSON.parse(packageRaw) as { version?: string };
-  const currentVersion = packageJson.version ?? '1.3.0';
+  const packageVersion = packageJson.version ?? '1.3.0';
 
   const existingChangelog = fs.existsSync(changelogPath)
     ? fs.readFileSync(changelogPath, 'utf8')
     : '';
 
   const latestTag = options.commits ? null : readGitLatestSemVerTag(rootDir);
+  const currentVersion = pickHigherSemVer(packageVersion, latestTag);
   const commits = options.commits ?? readGitCommitsSince(rootDir, latestTag);
+
+  // Pada mode tag-only (tanpa commit balik ke main), hanya baca [Unreleased] bila CHANGELOG.md diubah sejak tag terakhir
+  const shouldIncludeUnreleased =
+    Boolean(options.commits) || !latestTag || hasFileChangedSinceTag(rootDir, latestTag, 'CHANGELOG.md');
 
   const plan = determineReleasePlan({
     currentVersion,
     commits,
-    existingChangelog,
+    existingChangelog: shouldIncludeUnreleased ? existingChangelog : undefined,
     forcedBump: options.forcedBump,
   });
 

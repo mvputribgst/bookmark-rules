@@ -6,17 +6,23 @@ import test from 'node:test';
 import { runReleaseBump } from '../../scripts/release-version';
 import {
   bumpSemVer,
+  compareSemVer,
   determineReleasePlan,
   extractUnreleasedSections,
   extractVersionSectionFromChangelog,
   parseCommitForChangelog,
   parseSemVer,
+  pickHigherSemVer,
   updateChangelogMarkdown,
 } from './versioning';
 
-test('[SemVer] parseSemVer dan bumpSemVer mengikuti aturan Semantic Versioning 2.0.0', () => {
+test('[SemVer] parseSemVer, compareSemVer, pickHigherSemVer, dan bumpSemVer mengikuti SemVer 2.0.0', () => {
   assert.deepEqual(parseSemVer('1.3.0'), { major: 1, minor: 3, patch: 0 });
   assert.deepEqual(parseSemVer('v2.10.4'), { major: 2, minor: 10, patch: 4 });
+  assert.ok(compareSemVer('1.4.1', '1.4.0') > 0);
+  assert.ok(compareSemVer('1.4.0', '1.10.0') < 0);
+  assert.equal(pickHigherSemVer('1.4.0', 'v1.5.2'), '1.5.2');
+  assert.equal(pickHigherSemVer('1.6.0', 'v1.5.2'), '1.6.0');
   assert.equal(bumpSemVer('1.3.0', 'patch'), '1.3.1');
   assert.equal(bumpSemVer('1.3.4', 'minor'), '1.4.0');
   assert.equal(bumpSemVer('1.3.4', 'major'), '2.0.0');
