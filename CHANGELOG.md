@@ -7,6 +7,24 @@ dan proyek ini mematuhi [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-15
+
+### Added
+
+- **release**: Automate Semantic Versioning and CHANGELOG updates (`9e140fa`)
+- **extension**: Add automated MV3 extension build and release workflow (`bb73289`)
+- **engine**: Support hashtag extraction from bookmark titles (`8c629b8`)
+- Add dashboard analytics and rule visualization (`308b18d`)
+- Add rule validation and conflict detection (`3f89488`)
+- Add full-page options UI for extension management (`0113886`)
+- **testing**: Add extension bundle inspector and QA tools (`5e55b76`)
+- Initialize Link Sorter project (`c97626f`)
+
+### Changed
+
+- Update CI workflow actions and Node.js version (`49038c1`)
+- Initial commit (`f129fae`)
+
 ## [1.3.0] - 2026-12-15
 
 ### Added
@@ -20,3 +38,6 @@ dan proyek ini mematuhi [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 
 - Paket ZIP ekstensi (`bookmark-rules-chrome-brave-mv3.zip`) kini membungkus seluruh berkas rapi di dalam satu folder tunggal `bookmark-rules-extension/` siap untuk **Load unpacked** di Chrome & Brave.
+
+[Unreleased]: https://github.com/mvputribgst/bookmark-rules/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/mvputribgst/bookmark-rules/compare/v1.3.0...v1.4.0
