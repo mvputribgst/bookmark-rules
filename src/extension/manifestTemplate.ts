@@ -5,6 +5,7 @@ import {
   createOptionsHtml,
   createOptionsJs,
 } from './optionsPageTemplate';
+import { EXTENSION_VERSION } from './version';
 
 export interface ManifestAuditCheck {
   id: string;
@@ -18,7 +19,7 @@ export const EXTENSION_ZIP_ROOT_FOLDER = 'bookmark-rules-extension';
 export const CHROME_BRAVE_MANIFEST = {
   manifest_version: 3,
   name: 'Bookmark Rules',
-  version: '1.3.0',
+  version: EXTENSION_VERSION,
   minimum_chrome_version: '109',
   description:
     'Sortir bookmark otomatis berdasarkan domain, path, tag, dan kategori serta deteksi duplikat lintas domain. 100% lokal tanpa pelacakan.',

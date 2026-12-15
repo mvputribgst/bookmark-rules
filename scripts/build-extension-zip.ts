@@ -10,6 +10,7 @@ import {
   SEED_TAGS,
 } from '../src/data/seedData';
 import { validateMv3ExtensionBundle } from '../src/engine/mv3Validator';
+import { extractVersionSectionFromChangelog } from '../src/engine/versioning';
 import {
   buildExtensionPackageFiles,
   CHROME_BRAVE_MANIFEST,
@@ -26,6 +27,7 @@ export interface ExtensionReleaseBuildOptions {
   commitSha?: string;
   repository?: string;
   builtAtIso?: string;
+  changelogPath?: string;
 }
 
 export interface ExtensionReleaseBuildResult {
@@ -48,6 +50,7 @@ export function buildExtensionReleaseNotes(params: {
   commitSha?: string;
   repository?: string;
   builtAtIso: string;
+  changelogSection?: string | null;
 }): string {
   const shortSha = params.commitSha ? params.commitSha.slice(0, 7) : 'local';
   const commitLine =
@@ -59,13 +62,20 @@ export function buildExtensionReleaseNotes(params: {
     : `- **Nama berkas**: \`${EXTENSION_ZIP_FILENAME}\``;
   const sizeKb = (params.zipBytes / 1024).toFixed(1);
 
-  return [
-    `# Bookmark Rules MV3 — Latest Build (v${params.version})`,
+  const lines = [
+    `# Bookmark Rules MV3 — v${params.version}`,
     '',
-    'Paket ekstensi Chrome & Brave (Manifest V3) ini dibangun dan diperbarui otomatis setiap ada commit baru ke branch `main`.',
+    'Paket ekstensi Chrome & Brave (Manifest V3) ini dibangun dan diberi versi otomatis menggunakan **Semantic Versioning** & **Keep a Changelog** setiap kali ada commit ke branch `main`.',
     '',
+  ];
+
+  if (params.changelogSection) {
+    lines.push('## Catatan Perubahan (Keep a Changelog)', '', params.changelogSection, '');
+  }
+
+  lines.push(
     '## Informasi Build',
-    `- **Versi Manifest**: \`${params.version}\``,
+    `- **Versi Manifest (SemVer)**: \`v${params.version}\``,
     commitLine,
     `- **Waktu Build (UTC)**: \`${params.builtAtIso}\``,
     `- **Jumlah Berkas Bundel**: ${params.fileCount} berkas di dalam folder \`${params.rootFolder}/\``,
@@ -79,7 +89,9 @@ export function buildExtensionReleaseNotes(params: {
     '3. Buka `chrome://extensions` (Chrome) atau `brave://extensions` (Brave) lalu aktifkan **Developer mode**.',
     `4. Klik **Load unpacked** dan pilih folder \`${params.rootFolder}\`.`,
     '',
-  ].join('\n');
+  );
+
+  return lines.join('\n');
 }
 
 export function buildExtensionReleaseArtifacts(
@@ -119,6 +131,14 @@ export function buildExtensionReleaseArtifacts(
   fs.writeFileSync(zipPath, zipBuffer);
   fs.writeFileSync(sha256Path, `${sha256}  ${EXTENSION_ZIP_FILENAME}\n`, 'utf8');
 
+  const resolvedChangelogPath = path.resolve(options.changelogPath ?? 'CHANGELOG.md');
+  const changelogSection = fs.existsSync(resolvedChangelogPath)
+    ? extractVersionSectionFromChangelog(
+        fs.readFileSync(resolvedChangelogPath, 'utf8'),
+        CHROME_BRAVE_MANIFEST.version,
+      )
+    : null;
+
   const releaseNotes = buildExtensionReleaseNotes({
     version: CHROME_BRAVE_MANIFEST.version,
     rootFolder: EXTENSION_ZIP_ROOT_FOLDER,
@@ -128,6 +148,7 @@ export function buildExtensionReleaseArtifacts(
     commitSha: options.commitSha,
     repository: options.repository,
     builtAtIso,
+    changelogSection,
   });
   fs.writeFileSync(releaseNotesPath, releaseNotes, 'utf8');
 

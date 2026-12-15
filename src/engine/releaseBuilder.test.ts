@@ -63,17 +63,20 @@ test('[Release Otomatis] Skrip build menghasilkan ZIP berfolder tunggal, checksu
   }
 });
 
-test('[Release Otomatis] Workflow GitHub Actions terkonfigurasi untuk push main dan rolling GitHub Release latest', () => {
+test('[Release Otomatis] Workflow GitHub Actions terkonfigurasi untuk SemVer, Keep a Changelog, dan GitHub Release latest', () => {
   const workflowPath = path.resolve('.github', 'workflows', 'release-extension-latest.yml');
   assert.ok(fs.existsSync(workflowPath), 'Workflow release-extension-latest.yml harus ada');
 
   const yaml = fs.readFileSync(workflowPath, 'utf8');
   assert.ok(yaml.includes('branches:') && yaml.includes('- main'), 'Harus terpicu pada push ke main');
   assert.ok(yaml.includes('workflow_dispatch:'), 'Harus mendukung pemicu manual workflow_dispatch');
-  assert.ok(yaml.includes('contents: write'), 'Harus memiliki izin contents: write untuk membuat release');
+  assert.ok(yaml.includes('contents: write'), 'Harus memiliki izin contents: write untuk push tag & release');
+  assert.ok(yaml.includes('npm run release:bump'), 'Harus menghitung SemVer dan memperbarui CHANGELOG.md');
   assert.ok(yaml.includes('npm run build:extension'), 'Harus menjalankan npm run build:extension');
-  assert.ok(yaml.includes('gh release upload'), 'Harus memperbarui aset release latest dengan --clobber');
+  assert.ok(yaml.includes('CHANGELOG.md'), 'Harus meng-commit pembaruan CHANGELOG.md');
+  assert.ok(yaml.includes('chore(release):'), 'Harus menjaga agar commit release tidak memicu loop tak terbatas');
+  assert.ok(yaml.includes('gh release upload'), 'Harus memperbarui aset release dengan --clobber');
   assert.ok(yaml.includes('--clobber'), 'Upload aset harus menimpa file lama dengan --clobber');
-  assert.ok(yaml.includes('--latest'), 'Release harus ditandai sebagai --latest');
-  assert.ok(yaml.includes('refs/tags/$TAG'), 'Tag latest harus diperbarui ke commit terbaru');
+  assert.ok(yaml.includes('--latest'), 'Release SemVer terbaru harus ditandai sebagai --latest');
+  assert.ok(yaml.includes('refs/tags/${RELEASE_TAG}'), 'Tag SemVer vX.Y.Z harus didorong ke origin');
 });
