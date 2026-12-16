@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Check, Plus, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { Check, ChevronLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { parseAndNormalizeUrl } from '../engine/urlNormalizer';
 import type {
   BookmarkFolder,
@@ -8,6 +8,7 @@ import type {
   DuplicateReason,
   ExtensionSettings,
 } from '../types/bookmark';
+import { buildPageNumbers, paginateItems } from '../utils/pagination';
 
 interface DuplicatesViewProps {
   groups: DuplicateGroup[];
@@ -22,6 +23,8 @@ interface DuplicatesViewProps {
 
 type FilterMode = 'all' | 'cross_domain' | 'exact';
 
+const PAGE_SIZE_OPTIONS = [3, 5, 10, 25, 50] as const;
+
 export function DuplicatesView({
   groups,
   folders,
@@ -33,8 +36,11 @@ export function DuplicatesView({
   onUpdateSettings,
 }: DuplicatesViewProps) {
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(5);
   const [keepChoices, setKeepChoices] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
 
   // New alias form
   const [fromDomain, setFromDomain] = useState('');
@@ -51,6 +57,32 @@ export function DuplicatesView({
       (g) => g.reason === 'domain_alias_path' || g.reason === 'cross_domain_same_path',
     );
   }, [groups, filter]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredGroups, currentPage, pageSize),
+    [filteredGroups, currentPage, pageSize],
+  );
+
+  const pageTokens = useMemo(
+    () => buildPageNumbers(pagination.currentPage, pagination.totalPages),
+    [pagination.currentPage, pagination.totalPages],
+  );
+
+  const handleSelectFilter = (nextFilter: FilterMode) => {
+    setFilter(nextFilter);
+    setCurrentPage(1);
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const clamped = Math.min(Math.max(1, nextPage), pagination.totalPages);
+    setCurrentPage(clamped);
+    listTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
 
   const crossDomainCount = groups.filter(
     (g) => g.reason === 'domain_alias_path' || g.reason === 'cross_domain_same_path',
@@ -108,7 +140,7 @@ export function DuplicatesView({
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
             <button
               type="button"
-              onClick={() => setFilter('all')}
+              onClick={() => handleSelectFilter('all')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 filter === 'all'
                   ? 'bg-white text-slate-900 shadow-xs'
@@ -119,7 +151,7 @@ export function DuplicatesView({
             </button>
             <button
               type="button"
-              onClick={() => setFilter('cross_domain')}
+              onClick={() => handleSelectFilter('cross_domain')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 filter === 'cross_domain'
                   ? 'bg-white text-slate-900 shadow-xs'
@@ -130,7 +162,7 @@ export function DuplicatesView({
             </button>
             <button
               type="button"
-              onClick={() => setFilter('exact')}
+              onClick={() => handleSelectFilter('exact')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 filter === 'exact'
                   ? 'bg-white text-slate-900 shadow-xs'
@@ -179,7 +211,35 @@ export function DuplicatesView({
 
       {/* Duplicate Groups List */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <div className="xl:col-span-8 space-y-4">
+        <div ref={listTopRef} className="xl:col-span-8 space-y-4">
+          {filteredGroups.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <p className="font-mono tabular-nums">
+                Menampilkan{' '}
+                <span className="font-semibold text-slate-900">
+                  {pagination.startIndex}–{pagination.endIndex}
+                </span>{' '}
+                dari <span className="font-semibold text-slate-900">{pagination.totalItems}</span>{' '}
+                grup duplikat
+              </p>
+              <label className="inline-flex items-center gap-2">
+                <span>Per halaman:</span>
+                <select
+                  aria-label="Jumlah grup duplikat per halaman"
+                  value={pageSize}
+                  onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+                  className="px-2 py-1 text-xs font-mono bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size} grup
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+
           {filteredGroups.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-lg px-6 py-12 text-center">
               <p className="text-sm font-medium text-slate-900">
@@ -190,7 +250,7 @@ export function DuplicatesView({
               </p>
             </div>
           ) : (
-            filteredGroups.map((group) => {
+            pagination.items.map((group) => {
               const keepId = getKeepId(group);
               const removeCount = group.items.length - 1;
 
@@ -292,6 +352,67 @@ export function DuplicatesView({
                 </article>
               );
             })
+          )}
+
+          {filteredGroups.length > 0 && (
+            <nav
+              aria-label="Paginasi temuan duplikat"
+              className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <p className="text-xs font-mono tabular-nums text-slate-600">
+                Halaman <span className="font-semibold text-slate-900">{pagination.currentPage}</span>{' '}
+                dari <span className="font-semibold text-slate-900">{pagination.totalPages}</span>
+              </p>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!pagination.hasPrev}
+                  onClick={() => handlePageChange(pagination.currentPage - 1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sebelumnya
+                </button>
+
+                {pageTokens.map((token, idx) =>
+                  token === 'ellipsis' ? (
+                    <span
+                      key={`ellipsis-${idx}`}
+                      className="px-2 py-1 text-xs text-slate-400 select-none"
+                      aria-hidden="true"
+                    >
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={token}
+                      type="button"
+                      onClick={() => handlePageChange(token)}
+                      aria-current={token === pagination.currentPage ? 'page' : undefined}
+                      aria-label={`Halaman ${token}`}
+                      className={`min-w-8 px-2.5 py-1.5 text-xs font-mono tabular-nums font-medium rounded-md border transition-colors ${
+                        token === pagination.currentPage
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {token}
+                    </button>
+                  ),
+                )}
+
+                <button
+                  type="button"
+                  disabled={!pagination.hasNext}
+                  onClick={() => handlePageChange(pagination.currentPage + 1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  Berikutnya
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </nav>
           )}
         </div>
 

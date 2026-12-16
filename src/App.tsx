@@ -3,6 +3,7 @@ import { FolderSync, Menu } from 'lucide-react';
 import { AddBookmarkModal } from './components/AddBookmarkModal';
 import { BookmarksView } from './components/BookmarksView';
 import { DuplicatesView } from './components/DuplicatesView';
+import { FolderAnalyzerPanel } from './components/FolderAnalyzerPanel';
 import { ImportExportView } from './components/ImportExportView';
 import { RulesView } from './components/RulesView';
 import { Sidebar } from './components/Sidebar';
@@ -99,6 +100,7 @@ function loadInitialWorkspace(): PersistedWorkspace {
 const TAB_TITLES: Record<ActiveTab, string> = {
   bookmarks: 'Bookmark & Sortir',
   rules: 'Aturan & Tag',
+  analyzer: 'Analisis Folder Alami',
   duplicates: 'Deteksi Duplikat',
   'import-export': 'Impor & Ekspor',
   testing: 'Pengujian & Paket',
@@ -406,6 +408,7 @@ export default function App() {
           bookmarks: workspace.bookmarks.length,
           rules: workspace.rules.length,
           ruleIssues: ruleValidation.errorCount + ruleValidation.conflictCount,
+          analyzerProposals: folderAnalysis.proposals.length,
           duplicates: duplicateGroups.length,
           pendingMoves: sortPlan.moves.length,
         }}
@@ -497,6 +500,14 @@ export default function App() {
                   tags: Array.from(new Set([...prev.tags, tag])),
                 }))
               }
+            />
+          )}
+
+          {activeTab === 'analyzer' && (
+            <FolderAnalyzerPanel
+              analysis={folderAnalysis}
+              onPromoteProposal={handleAddRule}
+              onPromoteAllClean={handleAddMultipleRules}
             />
           )}
 

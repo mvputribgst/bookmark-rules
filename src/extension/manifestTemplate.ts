@@ -743,6 +743,353 @@ export function validateDraftRule(draft, existingRules) {
   const report = validateRuleset([...withoutSelf, candidate]);
   return report.issues.filter((iss) => iss.ruleId === candidate.id || iss.relatedRuleId === candidate.id);
 }
+
+const ANALYZER_GENERIC_SEGMENTS = new Set([
+  'en', 'en-us', 'id', 'www', 'index', 'home', 'page', 'p', 'v1', 'v2'
+]);
+
+const ANALYZER_STOPWORDS = new Set([
+  'dan', 'atau', 'yang', 'untuk', 'dari', 'pada', 'dengan', 'dalam', 'cara',
+  'the', 'and', 'for', 'with', 'from', 'your', 'about', 'into', 'how', 'what'
+]);
+
+const BROWSER_ROOT_TITLES = new Set([
+  'bookmarks bar', 'bilah bookmark', 'bookmarks toolbar',
+  'other bookmarks', 'bookmark lainnya',
+  'mobile bookmarks', 'bookmark seluler', 'bookmarks'
+]);
+
+function getRootDomainForAnalyzer(hostname) {
+  const parts = String(hostname || '').toLowerCase().replace(/^www\\./, '').split('.').filter(Boolean);
+  if (parts.length <= 2) return parts.join('.');
+  const lastTwo = parts.slice(-2).join('.');
+  if (/^(co|go|ac|or|sch)\\.(id|uk|jp|au)$/.test(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return lastTwo;
+}
+
+function extractFirstPathSegmentForAnalyzer(pathname) {
+  const segments = String(pathname || '').toLowerCase().split('/').map((s) => s.trim()).filter(Boolean);
+  if (segments.length === 0) return null;
+  const first = segments[0];
+  if (first.length < 2 || ANALYZER_GENERIC_SEGMENTS.has(first) || /^\\d+$/.test(first)) return null;
+  return '/' + first;
+}
+
+function extractTitleTokensForAnalyzer(title) {
+  return Array.from(
+    new Set(
+      String(title || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\\s-]/g, ' ')
+        .split(/\\s+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 4 && !ANALYZER_STOPWORDS.has(w) && !/^\\d+$/.test(w))
+    )
+  );
+}
+
+export function stripBrowserRootPrefix(folderPath) {
+  const parts = String(folderPath || '').split('/').map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 0 && BROWSER_ROOT_TITLES.has(parts[0].toLowerCase())) {
+    parts.shift();
+  }
+  return parts.join(' / ');
+}
+
+export function analyzeNaturalFolders({
+  folders = [],
+  bookmarks = [],
+  existingRules = [],
+  rootContainerIds = ['0', '1', '2', '3'],
+}) {
+  const rootSet = new Set(rootContainerIds.map(String));
+  const bookmarksByFolder = new Map();
+
+  for (const bm of bookmarks) {
+    const fId = String(bm.parentId ?? bm.folderId ?? '');
+    if (!fId || rootSet.has(fId)) continue;
+    const list = bookmarksByFolder.get(fId) || [];
+    list.push(bm);
+    bookmarksByFolder.set(fId, list);
+  }
+
+  let analyzedFolders = 0;
+  let alreadyCoveredFolders = 0;
+  const proposals = [];
+
+  for (const folder of folders) {
+    const fId = String(folder.id || '');
+    if (!fId || rootSet.has(fId)) continue;
+    const items = bookmarksByFolder.get(fId) || [];
+    if (items.length < 2) continue;
+
+    const targetPath = stripBrowserRootPrefix(folder.path || folder.name || '');
+    if (!targetPath) continue;
+    const targetLower = targetPath.toLowerCase();
+
+    analyzedFolders++;
+
+    const uncoveredItems = items.filter((bm) => {
+      const matched = matchRule(bm, existingRules);
+      if (!matched) return true;
+      return normFolderPath(matched.targetFolderPath).toLowerCase() !== targetLower;
+    });
+
+    if (uncoveredItems.length === 0) {
+      alreadyCoveredFolders++;
+      continue;
+    }
+
+    const coveredRatio = (items.length - uncoveredItems.length) / items.length;
+    if (coveredRatio >= 0.7 && uncoveredItems.length < 2) {
+      alreadyCoveredFolders++;
+      continue;
+    }
+
+    const workingItems = uncoveredItems.length >= 2 ? uncoveredItems : items;
+    const parsedItems = workingItems
+      .map((bm) => ({ bm, parsed: parseUrl(bm.url, true) }))
+      .filter((entry) => Boolean(entry.parsed));
+    if (parsedItems.length === 0) continue;
+
+    const exactHostCounts = new Map();
+    const rootDomainHosts = new Map();
+    const pathSegmentCounts = new Map();
+    const tagCounts = new Map();
+    const categoryCounts = new Map();
+    const titleTokenCounts = new Map();
+
+    for (const { bm, parsed } of parsedItems) {
+      exactHostCounts.set(parsed.hostname, (exactHostCounts.get(parsed.hostname) || 0) + 1);
+      const root = getRootDomainForAnalyzer(parsed.hostname);
+      const set = rootDomainHosts.get(root) || new Set();
+      set.add(parsed.hostname);
+      rootDomainHosts.set(root, set);
+
+      const seg = extractFirstPathSegmentForAnalyzer(parsed.pathname);
+      if (seg) pathSegmentCounts.set(seg, (pathSegmentCounts.get(seg) || 0) + 1);
+
+      for (const tag of Array.isArray(bm.tags) ? bm.tags : []) {
+        const clean = String(tag || '').trim().toLowerCase();
+        if (clean) tagCounts.set(clean, (tagCounts.get(clean) || 0) + 1);
+      }
+      if (typeof bm.category === 'string' && bm.category.trim()) {
+        const cat = bm.category.trim();
+        categoryCounts.set(cat, (categoryCounts.get(cat) || 0) + 1);
+      }
+      for (const tok of extractTitleTokensForAnalyzer(bm.title)) {
+        titleTokenCounts.set(tok, (titleTokenCounts.get(tok) || 0) + 1);
+      }
+    }
+
+    const domainCandidates = [];
+    const seenRoots = new Set();
+    const sortedHosts = Array.from(exactHostCounts.entries()).sort((a, b) => b[1] - a[1]);
+    for (const [host] of sortedHosts) {
+      const root = getRootDomainForAnalyzer(host);
+      const subSet = rootDomainHosts.get(root);
+      if (subSet && subSet.size >= 2) {
+        if (!seenRoots.has(root)) {
+          domainCandidates.push('*.' + root);
+          seenRoots.add(root);
+        }
+      } else {
+        domainCandidates.push(host);
+      }
+    }
+
+    const sortedPaths = Array.from(pathSegmentCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const topPath = sortedPaths[0];
+    const topPathRatio = topPath ? topPath[1] / parsedItems.length : 0;
+    const dominantPath = topPath && topPath[1] >= Math.ceil(parsedItems.length * 0.6) ? topPath[0] : '';
+
+    const sortedCats = Array.from(categoryCounts.entries()).sort((a, b) => b[1] - a[1]);
+    const topCat = sortedCats[0];
+    const dominantCategory = topCat && topCat[1] >= Math.ceil(parsedItems.length * 0.65) ? topCat[0] : '';
+
+    const recurringTags = Array.from(tagCounts.entries())
+      .filter(([, count]) => count >= Math.ceil(parsedItems.length * 0.6))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([t]) => t);
+
+    const recurringTitleTokens = Array.from(titleTokenCounts.entries())
+      .filter(([, count]) => count >= Math.ceil(parsedItems.length * 0.6))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([tok]) => tok);
+
+    let domainPattern = '';
+    let pathPattern = '';
+    let pathMatchType = 'contains';
+    let titleKeyword = '';
+    let matchTags = [];
+    let matchCategory = '';
+    const signals = [];
+
+    const distinctDomains = domainCandidates.length;
+    const domainDiversityRatio = distinctDomains / parsedItems.length;
+
+    if (distinctDomains <= 5 && (distinctDomains <= 3 || domainDiversityRatio <= 0.85)) {
+      domainPattern = domainCandidates.slice(0, 5).join(', ');
+      signals.push(
+        distinctDomains === 1
+          ? '100% domain berasal dari ' + domainPattern
+          : distinctDomains + ' domain berulang (' + domainPattern + ')'
+      );
+      const shouldAttachPath =
+        Boolean(dominantPath) &&
+        ((distinctDomains === 1 && topPathRatio >= 0.75) || topPathRatio === 1);
+      if (shouldAttachPath) {
+        pathPattern = dominantPath;
+        pathMatchType = 'prefix';
+        signals.push('Pola path dominan diawali "' + dominantPath + '"');
+      }
+    } else if (recurringTags.length > 0) {
+      matchTags = recurringTags;
+      signals.push('Tag berulang: ' + recurringTags.map((t) => '#' + t).join(', '));
+      if (dominantPath) {
+        pathPattern = dominantPath;
+        pathMatchType = 'prefix';
+        signals.push('Path dominan "' + dominantPath + '"');
+      }
+    } else if (dominantCategory) {
+      matchCategory = dominantCategory;
+      signals.push('Kategori konsisten: ' + dominantCategory);
+    } else if (dominantPath) {
+      pathPattern = dominantPath;
+      pathMatchType = 'prefix';
+      signals.push('Path dominan lintas domain: "' + dominantPath + '"');
+    } else if (recurringTitleTokens.length > 0) {
+      titleKeyword = recurringTitleTokens.join(', ');
+      signals.push('Kata kunci judul berulang: ' + titleKeyword);
+    } else {
+      domainPattern = domainCandidates.slice(0, 3).join(', ');
+      signals.push('Domain terbanyak di folder: ' + domainPattern);
+    }
+
+    const folderName = folder.name || targetPath.split(' / ').pop() || 'Folder';
+    const candidateRule = {
+      id: 'proposal-' + fId,
+      name: 'Auto: ' + folderName,
+      enabled: true,
+      priority: existingRules.length + proposals.length + 1,
+      domainPattern,
+      pathPattern,
+      pathMatchType,
+      titleKeyword,
+      matchTags,
+      matchCategory,
+      targetFolderPath: targetPath,
+      assignTags: recurringTags.length > 0 && matchTags.length === 0 ? recurringTags.slice(0, 1) : [],
+      assignCategory: dominantCategory && !matchCategory ? dominantCategory : '',
+    };
+
+    const matchedBookmarks = workingItems.filter((bm) => matchAllRules(bm, [candidateRule]).length > 0);
+    if (matchedBookmarks.length === 0) continue;
+
+    const draftIssues = validateDraftRule(candidateRule, existingRules);
+    const conflictCount = draftIssues.filter((i) => i.severity === 'conflict').length;
+    const warningCount = draftIssues.filter((i) => i.severity === 'warning').length;
+
+    const coverageRatio = matchedBookmarks.length / workingItems.length;
+    let confidence = Math.round(coverageRatio * 75);
+    if (domainPattern && distinctDomains === 1) confidence += 15;
+    else if (domainPattern) confidence += 10;
+    if (dominantPath) confidence += 8;
+    if (workingItems.length >= 3) confidence += 5;
+    if (conflictCount > 0) confidence -= 15;
+    confidence = Math.max(40, Math.min(98, confidence));
+
+    proposals.push({
+      id: candidateRule.id,
+      folderId: fId,
+      folderName,
+      targetFolderPath: targetPath,
+      proposedName: candidateRule.name,
+      domainPattern: candidateRule.domainPattern,
+      pathPattern: candidateRule.pathPattern,
+      pathMatchType: candidateRule.pathMatchType,
+      titleKeyword: candidateRule.titleKeyword,
+      matchTags: candidateRule.matchTags,
+      matchCategory: candidateRule.matchCategory,
+      assignTags: candidateRule.assignTags,
+      assignCategory: candidateRule.assignCategory,
+      confidence,
+      matchedCount: matchedBookmarks.length,
+      totalInFolder: items.length,
+      signals,
+      sampleBookmarks: matchedBookmarks.slice(0, 3).map((b) => ({
+        id: b.id,
+        title: b.title,
+        url: b.url,
+      })),
+      conflictCount,
+      warningCount,
+    });
+  }
+
+  proposals.sort((a, b) => b.confidence - a.confidence || b.matchedCount - a.matchedCount);
+
+  return {
+    analyzedFolders,
+    alreadyCoveredFolders,
+    proposals,
+  };
+}
+
+export function paginateList(allItems, requestedPage = 1, requestedPageSize = 10) {
+  const list = Array.isArray(allItems) ? allItems : [];
+  const pageSize = Math.max(1, Math.floor(Number(requestedPageSize) || 10));
+  const totalItems = list.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safeRequested = Math.floor(Number(requestedPage) || 1);
+  const currentPage = Math.min(Math.max(1, safeRequested), totalPages);
+  if (totalItems === 0) {
+    return {
+      items: [],
+      currentPage: 1,
+      pageSize,
+      totalItems: 0,
+      totalPages: 1,
+      startIndex: 0,
+      endIndex: 0,
+      hasPrev: false,
+      hasNext: false,
+    };
+  }
+  const start = (currentPage - 1) * pageSize;
+  const end = Math.min(start + pageSize, totalItems);
+  return {
+    items: list.slice(start, end),
+    currentPage,
+    pageSize,
+    totalItems,
+    totalPages,
+    startIndex: start + 1,
+    endIndex: end,
+    hasPrev: currentPage > 1,
+    hasNext: currentPage < totalPages,
+  };
+}
+
+export function buildPageTokens(currentPage, totalPages) {
+  const safeTotal = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const safeCurrent = Math.min(Math.max(1, Math.floor(Number(currentPage) || 1)), safeTotal);
+  if (safeTotal <= 7) {
+    return Array.from({ length: safeTotal }, (_, i) => i + 1);
+  }
+  const tokens = [1];
+  const windowStart = Math.max(2, safeCurrent - 1);
+  const windowEnd = Math.min(safeTotal - 1, safeCurrent + 1);
+  if (windowStart > 2) tokens.push('ellipsis');
+  for (let p = windowStart; p <= windowEnd; p++) tokens.push(p);
+  if (windowEnd < safeTotal - 1) tokens.push('ellipsis');
+  tokens.push(safeTotal);
+  return tokens;
+}
 `;
 }
 
@@ -1595,10 +1942,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  analyzeNaturalFolders,
+  buildPageTokens,
   extractHashtagsFromTitle,
   findDuplicateGroups,
   matchAllRules,
   matchRule,
+  paginateList,
   parseUrl,
   validateRuleset,
 } from '../rules-engine.js';
@@ -1700,6 +2050,48 @@ runCheck('rules-engine.js memvalidasi pola aturan dan mendeteksi konflik shadowi
   assert.equal(matchAllRules({ title: 'PR', url: 'https://github.com/a/b/pull/1' }, [broad, spec]).length, 2);
 });
 
+runCheck('rules-engine.js menganalisis folder alami (aturan tidak tertulis) & membersihkan prefix root browser', () => {
+  const folders = [
+    { id: '1', name: 'Bookmarks Bar', path: 'Bookmarks Bar' },
+    { id: 'f-vid', name: 'Belajar Video', path: 'Bookmarks Bar / Belajar Video' },
+    { id: 'f-sub', name: 'Internal', path: 'Bookmarks Bar / Kerja / Internal' },
+  ];
+  const bookmarks = [
+    { id: 'b1', parentId: '1', title: 'Root item 1', url: 'https://news.ycombinator.com/a' },
+    { id: 'b2', parentId: '1', title: 'Root item 2', url: 'https://news.ycombinator.com/b' },
+    { id: 'b3', parentId: 'f-vid', title: 'Video 1', url: 'https://youtube.com/watch?v=1' },
+    { id: 'b4', parentId: 'f-vid', title: 'Video 2', url: 'https://youtube.com/watch?v=2' },
+    { id: 'b5', parentId: 'f-sub', title: 'API', url: 'https://api.koding.id/v2/users' },
+    { id: 'b6', parentId: 'f-sub', title: 'Status', url: 'https://status.koding.id/uptime' },
+  ];
+  const res = analyzeNaturalFolders({ folders, bookmarks, existingRules: [] });
+  assert.equal(res.proposals.length, 2);
+  const vid = res.proposals.find((p) => p.folderId === 'f-vid');
+  assert.equal(vid?.targetFolderPath, 'Belajar Video');
+  assert.equal(vid?.domainPattern, 'youtube.com');
+  assert.equal(vid?.pathPattern, '/watch');
+  const sub = res.proposals.find((p) => p.folderId === 'f-sub');
+  assert.equal(sub?.targetFolderPath, 'Kerja / Internal');
+  assert.equal(sub?.domainPattern, '*.koding.id');
+});
+
+runCheck('rules-engine.js mendukung paginasi aman untuk temuan duplikat & options.html memuat panel analisis + paginasi', () => {
+  const list = Array.from({ length: 23 }, (_, i) => 'dup-' + (i + 1));
+  const p2 = paginateList(list, 2, 10);
+  assert.equal(p2.startIndex, 11);
+  assert.equal(p2.endIndex, 20);
+  assert.equal(p2.totalPages, 3);
+  const clamped = paginateList(list, 99, 10);
+  assert.equal(clamped.currentPage, 3);
+  assert.equal(clamped.items.length, 3);
+  assert.deepEqual(buildPageTokens(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
+
+  const optionsHtml = fs.readFileSync(path.join(root, 'options.html'), 'utf8');
+  assert.ok(optionsHtml.includes('id="panel-analyzer"'), 'Panel Analisis Folder Alami wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="duplicatesPagination"'), 'Kontrol paginasi duplikat wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="dupPageSizeSelect"'), 'Pemilih jumlah per halaman duplikat wajib ada di options.html');
+});
+
 console.log('\\nSemua ' + passed + ' pengujian mandiri ekstensi Chrome/Brave LULUS.');
 `;
 }
@@ -1722,7 +2114,7 @@ Ekstensi Manifest V3 yang berjalan 100% lokal tanpa pelacakan dan tanpa koneksi 
 
 ## Cara Mengatur Aturan, Tag, Duplikat, dan Impor/Ekspor di Ekstensi
 - Klik ikon **Bookmark Rules** di toolbar browser, lalu klik **Kelola Aturan →** atau tombol **Buka Pengaturan Aturan, Tag & Impor/Ekspor** (bisa juga lewat klik kanan ikon ekstensi → **Options / Opsi**).
-- Halaman pengaturan penuh (\`options.html\`) akan terbuka di tab baru dengan fitur lengkap: tambah/ubah/prioritaskan aturan sortir, beri tag & kategori lokal pada bookmark, pindai & hapus duplikat lintas domain, serta ekspor/impor aturan JSON.
+- Halaman pengaturan penuh (\`options.html\`) akan terbuka di tab baru dengan fitur lengkap: tambah/ubah/prioritaskan aturan sortir, **Analisis Folder Alami** untuk menemukan aturan tak tertulis dari struktur bookmark Anda, beri tag & kategori lokal, pindai & hapus duplikat lintas domain dengan paginasi, serta ekspor/impor aturan JSON.
 
 ## Menjalankan Pengujian Mandiri Sebelum Dipasang
 Pastikan Node.js 18+ terpasang, lalu jalankan di dalam folder hasil ekstrak:

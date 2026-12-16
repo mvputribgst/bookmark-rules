@@ -3,6 +3,7 @@ import {
   Bookmark,
   CopyCheck,
   FlaskConical,
+  FolderSearch,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ interface SidebarProps {
     bookmarks: number;
     rules: number;
     ruleIssues: number;
+    analyzerProposals: number;
     duplicates: number;
     pendingMoves: number;
   };
@@ -29,6 +31,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'bookmarks', label: 'Bookmark & Sortir', icon: Bookmark },
   { id: 'rules', label: 'Aturan & Tag', icon: SlidersHorizontal },
+  { id: 'analyzer', label: 'Analisis Folder', icon: FolderSearch },
   { id: 'duplicates', label: 'Deteksi Duplikat', icon: CopyCheck },
   { id: 'import-export', label: 'Impor & Ekspor', icon: ArrowLeftRight },
   { id: 'testing', label: 'Pengujian & Paket', icon: FlaskConical },
@@ -46,6 +49,7 @@ export function Sidebar({
     if (id === 'rules') {
       return counts.ruleIssues > 0 ? `${counts.rules} · ${counts.ruleIssues}!` : String(counts.rules);
     }
+    if (id === 'analyzer') return String(counts.analyzerProposals);
     if (id === 'duplicates') return String(counts.duplicates);
     return null;
   };

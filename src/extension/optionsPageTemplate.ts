@@ -40,10 +40,13 @@ export function createOptionsHtml(): string {
           <button type="button" class="tab active" data-tab="rules" role="tab" aria-selected="true">
             Aturan Sortir
           </button>
+          <button type="button" class="tab" data-tab="analyzer" id="analyzerTabBtn" role="tab" aria-selected="false">
+            Analisis Folder Alami
+          </button>
           <button type="button" class="tab" data-tab="bookmarks" role="tab" aria-selected="false">
             Bookmark, Tag &amp; Kategori
           </button>
-          <button type="button" class="tab" data-tab="duplicates" role="tab" aria-selected="false">
+          <button type="button" class="tab" data-tab="duplicates" id="duplicatesTabBtn" role="tab" aria-selected="false">
             Deteksi Duplikat
           </button>
           <button type="button" class="tab" data-tab="io" role="tab" aria-selected="false">
@@ -66,6 +69,13 @@ export function createOptionsHtml(): string {
               <span id="validationSummaryCounts" class="mono muted">0 Error · 0 Konflik · 0 Peringatan</span>
             </div>
             <div id="validationIssuesList" class="divide-list" hidden></div>
+          </div>
+
+          <div id="analyzerCallout" class="callout-banner" hidden>
+            <p id="analyzerCalloutText" class="callout-text"></p>
+            <button type="button" id="openAnalyzerFromCalloutBtn" class="btn btn-secondary btn-sm">
+              Tinjau Usulan Aturan →
+            </button>
           </div>
 
           <div class="card">
@@ -211,6 +221,43 @@ export function createOptionsHtml(): string {
           </div>
         </section>
 
+        <!-- TAB 1B: NATURAL FOLDER ANALYZER (UNWRITTEN RULES) -->
+        <section id="panel-analyzer" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Analisis Struktur Folder Alami → Usulan Aturan Resmi</h2>
+                <p class="muted">Memindai folder bookmark yang sudah Anda susun secara alami untuk mendeteksi aturan tidak tertulis (pola domain, path, tag, kategori, atau judul) lalu mengubahnya menjadi aturan resmi.</p>
+              </div>
+              <div class="row-actions">
+                <button type="button" id="promoteAllAnalyzerBtn" class="btn btn-primary btn-sm" hidden>
+                  Resmikan Semua
+                </button>
+                <button type="button" id="rescanAnalyzerBtn" class="btn btn-secondary btn-sm">
+                  Pindai Ulang
+                </button>
+              </div>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-cell">
+                <span class="muted">Folder Dianalisis</span>
+                <strong id="analyzerFoldersCount" class="kpi-value">0</strong>
+              </div>
+              <div class="kpi-cell">
+                <span class="muted">Sudah Tercakup Aturan</span>
+                <strong id="analyzerCoveredCount" class="kpi-value kpi-success">0</strong>
+              </div>
+              <div class="kpi-cell">
+                <span class="muted">Usulan Aturan Baru</span>
+                <strong id="analyzerProposalsCount" class="kpi-value kpi-accent">0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div id="analyzerProposalsList" class="stack"></div>
+          <nav id="analyzerPagination" class="pagination-bar" aria-label="Paginasi usulan folder alami" hidden></nav>
+        </section>
+
         <!-- TAB 2: BOOKMARKS, TAGS & CATEGORIES -->
         <section id="panel-bookmarks" class="tab-panel" hidden>
           <div class="card">
@@ -237,6 +284,11 @@ export function createOptionsHtml(): string {
                 <button type="button" id="rescanDuplicatesBtn" class="btn btn-secondary">Pindai Ulang</button>
               </div>
               <div class="settings-strip">
+                <div class="filter-tabs" role="group" aria-label="Filter jenis duplikat">
+                  <button type="button" id="dupFilterAll" class="filter-btn active" data-dup-filter="all">Semua (0)</button>
+                  <button type="button" id="dupFilterCross" class="filter-btn" data-dup-filter="cross_domain">Lintas Domain (0)</button>
+                  <button type="button" id="dupFilterExact" class="filter-btn" data-dup-filter="exact">URL Persis (0)</button>
+                </div>
                 <label class="inline-check">
                   <input type="checkbox" id="stripTrackingToggle" />
                   <span>Abaikan parameter pelacak (utm_*, fbclid, ref)</span>
@@ -250,7 +302,20 @@ export function createOptionsHtml(): string {
                   </select>
                 </label>
               </div>
+              <div id="duplicatesMetaBar" class="meta-strip" hidden>
+                <span id="duplicatesRangeText" class="mono muted"></span>
+                <label class="inline-check">
+                  <span class="muted">Per halaman:</span>
+                  <select id="dupPageSizeSelect" class="compact-select" aria-label="Jumlah grup duplikat per halaman">
+                    <option value="5">5 grup</option>
+                    <option value="10" selected>10 grup</option>
+                    <option value="25">25 grup</option>
+                    <option value="50">50 grup</option>
+                  </select>
+                </label>
+              </div>
               <div id="duplicatesList" class="divide-list"></div>
+              <nav id="duplicatesPagination" class="pagination-bar" aria-label="Paginasi temuan duplikat" hidden></nav>
             </div>
 
             <div class="card">
@@ -553,6 +618,132 @@ input:focus, select:focus, textarea:focus {
 }
 .dup-option:hover { background: #f8fafc; }
 
+.callout-banner {
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #bfdbfe;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.callout-banner[hidden] { display: none; }
+.callout-text { font-size: 13px; color: #334155; }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  padding: 14px 18px;
+}
+@media (max-width: 640px) { .kpi-grid { grid-template-columns: 1fr; } }
+.kpi-cell { display: flex; flex-direction: column; gap: 2px; }
+.kpi-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 20px; font-weight: 700; color: #0f172a; }
+.kpi-success { color: #059669; }
+.kpi-accent { color: #2563eb; }
+
+.proposal-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.proposal-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.proposal-conf { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; color: #1d4ed8; }
+.proposal-clean { font-weight: 600; color: #047857; }
+.proposal-warn { font-weight: 600; color: #b45309; }
+.proposal-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f1f5f9;
+}
+.sample-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #334155;
+}
+.filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: #e2e8f0;
+  border-radius: 6px;
+}
+.filter-btn {
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.filter-btn:hover { color: #0f172a; }
+.filter-btn.active { background: #ffffff; color: #0f172a; font-weight: 600; }
+
+.meta-strip {
+  padding: 10px 18px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.meta-strip[hidden] { display: none; }
+
+.pagination-bar {
+  padding: 12px 18px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pagination-bar[hidden] { display: none; }
+.pagination-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.page-btn {
+  min-width: 30px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  cursor: pointer;
+}
+.page-btn:hover:not(:disabled) { background: #f1f5f9; }
+.page-btn.active { background: #2563eb; border-color: #2563eb; color: #ffffff; font-weight: 600; }
+.page-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.page-ellipsis { padding: 0 4px; color: #94a3b8; font-size: 12px; user-select: none; }
+
 .notice {
   padding: 10px 14px;
   border-radius: 6px;
@@ -620,9 +811,12 @@ export function createOptionsJs(): string {
   return `// Bookmark Rules — Full Options Page Controller (100% Local, MV3 CSP Compliant)
 import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
 import {
+  analyzeNaturalFolders,
+  buildPageTokens,
   findDuplicateGroups,
   matchAllRules,
   matchRule,
+  paginateList,
   validateDraftRule,
   validateRuleset,
 } from './rules-engine.js';
@@ -649,8 +843,16 @@ const state = {
   tags: ['penting', 'baca-nanti', 'referensi'],
   metadata: {}, // { [bookmarkId]: { tags: string[], category: string } }
   bookmarks: [],
+  folders: [],
   folderMap: new Map(),
   pendingMoves: [],
+  dupFilter: 'all',
+  dupPage: 1,
+  dupPageSize: 10,
+  analyzerPage: 1,
+  analyzerPageSize: 8,
+  analyzerOverrides: {},
+  cleanProposals: [],
 };
 
 const el = {
@@ -658,8 +860,11 @@ const el = {
   autoSortToggle: document.getElementById('autoSortHeaderToggle'),
   runPreviewBtn: document.getElementById('runPreviewBtn'),
   tabs: Array.from(document.querySelectorAll('.tab')),
+  analyzerTabBtn: document.getElementById('analyzerTabBtn'),
+  duplicatesTabBtn: document.getElementById('duplicatesTabBtn'),
   panels: {
     rules: document.getElementById('panel-rules'),
+    analyzer: document.getElementById('panel-analyzer'),
     bookmarks: document.getElementById('panel-bookmarks'),
     duplicates: document.getElementById('panel-duplicates'),
     io: document.getElementById('panel-io'),
@@ -668,6 +873,16 @@ const el = {
   validationSubtitle: document.getElementById('validationSubtitle'),
   validationSummaryCounts: document.getElementById('validationSummaryCounts'),
   validationIssuesList: document.getElementById('validationIssuesList'),
+  analyzerCallout: document.getElementById('analyzerCallout'),
+  analyzerCalloutText: document.getElementById('analyzerCalloutText'),
+  openAnalyzerFromCalloutBtn: document.getElementById('openAnalyzerFromCalloutBtn'),
+  promoteAllAnalyzerBtn: document.getElementById('promoteAllAnalyzerBtn'),
+  rescanAnalyzerBtn: document.getElementById('rescanAnalyzerBtn'),
+  analyzerFoldersCount: document.getElementById('analyzerFoldersCount'),
+  analyzerCoveredCount: document.getElementById('analyzerCoveredCount'),
+  analyzerProposalsCount: document.getElementById('analyzerProposalsCount'),
+  analyzerProposalsList: document.getElementById('analyzerProposalsList'),
+  analyzerPagination: document.getElementById('analyzerPagination'),
   rulesCountLabel: document.getElementById('rulesCountLabel'),
   rulesList: document.getElementById('rulesList'),
   ruleForm: document.getElementById('ruleForm'),
@@ -699,9 +914,17 @@ const el = {
   bookmarkSearchInput: document.getElementById('bookmarkSearchInput'),
   bookmarksList: document.getElementById('bookmarksList'),
   rescanDuplicatesBtn: document.getElementById('rescanDuplicatesBtn'),
+  dupFilterButtons: Array.from(document.querySelectorAll('[data-dup-filter]')),
+  dupFilterAll: document.getElementById('dupFilterAll'),
+  dupFilterCross: document.getElementById('dupFilterCross'),
+  dupFilterExact: document.getElementById('dupFilterExact'),
   stripTrackingToggle: document.getElementById('stripTrackingToggle'),
   minSegmentsSelect: document.getElementById('minSegmentsSelect'),
+  duplicatesMetaBar: document.getElementById('duplicatesMetaBar'),
+  duplicatesRangeText: document.getElementById('duplicatesRangeText'),
+  dupPageSizeSelect: document.getElementById('dupPageSizeSelect'),
   duplicatesList: document.getElementById('duplicatesList'),
+  duplicatesPagination: document.getElementById('duplicatesPagination'),
   aliasesList: document.getElementById('aliasesList'),
   addAliasForm: document.getElementById('addAliasForm'),
   aliasFromInput: document.getElementById('aliasFromInput'),
@@ -757,6 +980,7 @@ async function persistAll() {
 async function loadBookmarksFromBrowser() {
   const tree = await chrome.bookmarks.getTree();
   const bookmarks = [];
+  const folders = [];
   const folderMap = new Map();
 
   function walk(nodes, parentPath) {
@@ -777,6 +1001,14 @@ async function loadBookmarksFromBrowser() {
           ? (parentPath ? parentPath + ' / ' + node.title : node.title)
           : parentPath;
         folderMap.set(node.id, nextPath || 'Bookmarks');
+        if (node.title) {
+          folders.push({
+            id: node.id,
+            parentId: node.parentId || null,
+            name: node.title,
+            path: nextPath || node.title,
+          });
+        }
         if (Array.isArray(node.children)) {
           walk(node.children, nextPath);
         }
@@ -786,6 +1018,7 @@ async function loadBookmarksFromBrowser() {
 
   walk(tree, '');
   state.bookmarks = bookmarks;
+  state.folders = folders;
   state.folderMap = folderMap;
 }
 
@@ -1092,6 +1325,7 @@ function renderRules() {
       rule.enabled = checkbox.checked;
       await persistAll();
       renderRules();
+      renderAnalyzer();
     });
     const toggleSpan = document.createElement('span');
     toggleSpan.textContent = 'Aktif';
@@ -1129,6 +1363,7 @@ function renderRules() {
       state.rules = state.rules.filter((r) => r.id !== rule.id);
       await persistAll();
       renderRules();
+      renderAnalyzer();
       showNotice('Aturan "' + rule.name + '" dihapus.');
     });
     actions.appendChild(delBtn);
@@ -1332,27 +1567,304 @@ function renderAliases() {
   }
 }
 
+function renderPaginationNav(container, pageResult, itemLabel, onSelectPage) {
+  container.replaceChildren();
+  if (pageResult.totalItems === 0) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+
+  const summary = document.createElement('span');
+  summary.className = 'mono muted';
+  summary.textContent =
+    'Halaman ' + pageResult.currentPage + ' dari ' + pageResult.totalPages +
+    ' (' + pageResult.totalItems + ' ' + itemLabel + ')';
+
+  const controls = document.createElement('div');
+  controls.className = 'pagination-controls';
+
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'btn btn-secondary btn-sm';
+  prevBtn.textContent = '‹ Sebelumnya';
+  prevBtn.disabled = !pageResult.hasPrev;
+  prevBtn.addEventListener('click', () => onSelectPage(pageResult.currentPage - 1));
+  controls.appendChild(prevBtn);
+
+  const tokens = buildPageTokens(pageResult.currentPage, pageResult.totalPages);
+  for (const tok of tokens) {
+    if (tok === 'ellipsis') {
+      const span = document.createElement('span');
+      span.className = 'page-ellipsis';
+      span.setAttribute('aria-hidden', 'true');
+      span.textContent = '…';
+      controls.appendChild(span);
+    } else {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'page-btn' + (tok === pageResult.currentPage ? ' active' : '');
+      btn.textContent = String(tok);
+      btn.setAttribute('aria-label', 'Halaman ' + tok);
+      if (tok === pageResult.currentPage) btn.setAttribute('aria-current', 'page');
+      btn.addEventListener('click', () => onSelectPage(tok));
+      controls.appendChild(btn);
+    }
+  }
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'btn btn-secondary btn-sm';
+  nextBtn.textContent = 'Berikutnya ›';
+  nextBtn.disabled = !pageResult.hasNext;
+  nextBtn.addEventListener('click', () => onSelectPage(pageResult.currentPage + 1));
+  controls.appendChild(nextBtn);
+
+  container.append(summary, controls);
+}
+
+function getEffectiveProposal(proposal) {
+  const ov = state.analyzerOverrides[proposal.id] || {};
+  return {
+    proposedName: ov.proposedName ?? proposal.proposedName,
+    domainPattern: ov.domainPattern ?? proposal.domainPattern,
+    pathPattern: ov.pathPattern ?? proposal.pathPattern,
+    targetFolderPath: ov.targetFolderPath ?? proposal.targetFolderPath,
+  };
+}
+
+function buildRuleFromProposal(proposal, priority) {
+  const eff = getEffectiveProposal(proposal);
+  return {
+    id: 'rule-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+    name: String(eff.proposedName || '').trim() || proposal.proposedName,
+    enabled: true,
+    priority,
+    domainPattern: String(eff.domainPattern || '').trim(),
+    pathPattern: String(eff.pathPattern || '').trim(),
+    pathMatchType: proposal.pathMatchType || 'contains',
+    titleKeyword: proposal.titleKeyword || '',
+    matchTags: Array.isArray(proposal.matchTags) ? proposal.matchTags : [],
+    matchCategory: proposal.matchCategory || '',
+    targetFolderPath: normalizeFolderPath(eff.targetFolderPath) || proposal.targetFolderPath,
+    assignTags: Array.isArray(proposal.assignTags) ? proposal.assignTags : [],
+    assignCategory: proposal.assignCategory || '',
+  };
+}
+
+function renderAnalyzer() {
+  const analysis = analyzeNaturalFolders({
+    folders: state.folders,
+    bookmarks: state.bookmarks,
+    existingRules: state.rules,
+  });
+
+  el.analyzerTabBtn.textContent =
+    analysis.proposals.length > 0
+      ? 'Analisis Folder Alami (' + analysis.proposals.length + ')'
+      : 'Analisis Folder Alami';
+
+  if (analysis.proposals.length > 0) {
+    const sampleNames = analysis.proposals
+      .slice(0, 2)
+      .map((p) => '"' + p.targetFolderPath + '"')
+      .join(' dan ');
+    el.analyzerCalloutText.textContent =
+      'Terdeteksi ' + analysis.proposals.length +
+      ' pola folder bookmark alami yang belum memiliki aturan resmi (seperti ' + sampleNames + ').';
+    el.analyzerCallout.hidden = false;
+  } else {
+    el.analyzerCallout.hidden = true;
+  }
+
+  el.analyzerFoldersCount.textContent = String(analysis.analyzedFolders);
+  el.analyzerCoveredCount.textContent = String(analysis.alreadyCoveredFolders);
+  el.analyzerProposalsCount.textContent = String(analysis.proposals.length);
+
+  const cleanProposals = analysis.proposals.filter((p) => p.conflictCount === 0);
+  state.cleanProposals = cleanProposals;
+  if (cleanProposals.length > 1) {
+    el.promoteAllAnalyzerBtn.textContent = 'Resmikan Semua (' + cleanProposals.length + ')';
+    el.promoteAllAnalyzerBtn.hidden = false;
+  } else {
+    el.promoteAllAnalyzerBtn.hidden = true;
+  }
+
+  el.analyzerProposalsList.replaceChildren();
+  if (analysis.proposals.length === 0) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent =
+      'Seluruh folder bookmark alami Anda sudah tercakup aturan resmi, atau belum ada folder kustom berisi minimal 2 bookmark.';
+    card.appendChild(empty);
+    el.analyzerProposalsList.appendChild(card);
+    el.analyzerPagination.hidden = true;
+    return;
+  }
+
+  const page = paginateList(analysis.proposals, state.analyzerPage, state.analyzerPageSize);
+  state.analyzerPage = page.currentPage;
+
+  for (const proposal of page.items) {
+    const eff = getEffectiveProposal(proposal);
+    const card = document.createElement('article');
+    card.className = 'proposal-card';
+
+    const head = document.createElement('div');
+    head.className = 'proposal-head';
+
+    const info = document.createElement('div');
+    info.className = 'row-main';
+    const metaRow = document.createElement('div');
+    metaRow.className = 'proposal-meta';
+
+    const folderTitle = document.createElement('strong');
+    folderTitle.textContent = 'Folder Alami: ' + proposal.targetFolderPath;
+    const conf = document.createElement('span');
+    conf.className = 'proposal-conf';
+    conf.textContent = 'Keyakinan ' + proposal.confidence + '% (' + proposal.matchedCount + '/' + proposal.totalInFolder + ' bookmark)';
+    const status = document.createElement('span');
+    status.className = proposal.conflictCount === 0 ? 'proposal-clean' : 'proposal-warn';
+    status.textContent = proposal.conflictCount === 0 ? 'Bebas Konflik' : proposal.conflictCount + ' Potensi Konflik';
+    metaRow.append(folderTitle, conf, status);
+
+    const signalLine = document.createElement('p');
+    signalLine.className = 'muted';
+    signalLine.textContent = 'Pola terdeteksi: ' + proposal.signals.join(' · ');
+    info.append(metaRow, signalLine);
+
+    const promoteBtn = document.createElement('button');
+    promoteBtn.type = 'button';
+    promoteBtn.className = 'btn btn-primary btn-sm';
+    promoteBtn.textContent = 'Jadikan Aturan Resmi';
+    promoteBtn.addEventListener('click', async () => {
+      const maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+      const nextRule = buildRuleFromProposal(proposal, maxPrio + 1);
+      state.rules.push(nextRule);
+      await persistAll();
+      renderRules();
+      renderAnalyzer();
+      showNotice('Usulan "' + nextRule.name + '" berhasil dijadikan aturan resmi menuju "' + nextRule.targetFolderPath + '".');
+    });
+
+    head.append(info, promoteBtn);
+    card.appendChild(head);
+
+    const fields = document.createElement('div');
+    fields.className = 'proposal-fields';
+
+    const fieldSpecs = [
+      { key: 'proposedName', label: 'Nama Aturan Usulan', value: eff.proposedName, mono: false },
+      { key: 'domainPattern', label: 'Pola Domain', value: eff.domainPattern, mono: true },
+      { key: 'pathPattern', label: 'Pola Path (' + proposal.pathMatchType + ')', value: eff.pathPattern, mono: true },
+      { key: 'targetFolderPath', label: 'Folder Tujuan', value: eff.targetFolderPath, mono: false },
+    ];
+    for (const spec of fieldSpecs) {
+      const fWrap = document.createElement('div');
+      fWrap.className = 'field';
+      const lbl = document.createElement('label');
+      const inputId = 'prop-' + spec.key + '-' + proposal.id;
+      lbl.setAttribute('for', inputId);
+      lbl.textContent = spec.label;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.id = inputId;
+      if (spec.mono) inp.className = 'mono';
+      inp.value = spec.value;
+      inp.addEventListener('input', () => {
+        state.analyzerOverrides[proposal.id] = {
+          ...(state.analyzerOverrides[proposal.id] || {}),
+          [spec.key]: inp.value,
+        };
+      });
+      fWrap.append(lbl, inp);
+      fields.appendChild(fWrap);
+    }
+    card.appendChild(fields);
+
+    const sampleBox = document.createElement('div');
+    sampleBox.className = 'sample-box';
+    const sampleHead = document.createElement('span');
+    sampleHead.className = 'muted';
+    sampleHead.textContent = 'Contoh bookmark di folder ini yang cocok:';
+    sampleBox.appendChild(sampleHead);
+    for (const bm of proposal.sampleBookmarks) {
+      const line = document.createElement('p');
+      line.textContent = '· ' + bm.title + ' (' + bm.url + ')';
+      sampleBox.appendChild(line);
+    }
+    card.appendChild(sampleBox);
+
+    el.analyzerProposalsList.appendChild(card);
+  }
+
+  if (page.totalPages > 1) {
+    renderPaginationNav(el.analyzerPagination, page, 'usulan', (nextPage) => {
+      state.analyzerPage = nextPage;
+      renderAnalyzer();
+    });
+  } else {
+    el.analyzerPagination.hidden = true;
+  }
+}
+
 function renderDuplicates() {
   el.stripTrackingToggle.checked = Boolean(state.settings.stripTrackingParams);
   el.minSegmentsSelect.value = String(state.settings.minPathSegmentsForCrossDomain || 2);
+  el.dupPageSizeSelect.value = String(state.dupPageSize);
 
-  const groups = findDuplicateGroups(
+  const allGroups = findDuplicateGroups(
     state.bookmarks,
     state.aliases,
     state.settings.minPathSegmentsForCrossDomain || 2,
     Boolean(state.settings.stripTrackingParams)
   );
 
+  const crossCount = allGroups.filter(
+    (g) => g.reason === 'domain_alias_path' || g.reason === 'cross_domain_same_path'
+  ).length;
+  const exactCount = allGroups.filter((g) => g.reason === 'exact_canonical').length;
+
+  el.duplicatesTabBtn.textContent =
+    allGroups.length > 0 ? 'Deteksi Duplikat (' + allGroups.length + ')' : 'Deteksi Duplikat';
+  el.dupFilterAll.textContent = 'Semua (' + allGroups.length + ')';
+  el.dupFilterCross.textContent = 'Lintas Domain (' + crossCount + ')';
+  el.dupFilterExact.textContent = 'URL Persis (' + exactCount + ')';
+
+  for (const btn of el.dupFilterButtons) {
+    btn.classList.toggle('active', btn.dataset.dupFilter === state.dupFilter);
+  }
+
+  const filteredGroups =
+    state.dupFilter === 'exact'
+      ? allGroups.filter((g) => g.reason === 'exact_canonical')
+      : state.dupFilter === 'cross_domain'
+        ? allGroups.filter(
+            (g) => g.reason === 'domain_alias_path' || g.reason === 'cross_domain_same_path'
+          )
+        : allGroups;
+
+  const page = paginateList(filteredGroups, state.dupPage, state.dupPageSize);
+  state.dupPage = page.currentPage;
+
   el.duplicatesList.replaceChildren();
-  if (groups.length === 0) {
+  if (filteredGroups.length === 0) {
+    el.duplicatesMetaBar.hidden = true;
+    el.duplicatesPagination.hidden = true;
     const empty = document.createElement('p');
     empty.className = 'empty-state';
-    empty.textContent = 'Tidak ditemukan bookmark duplikat di browser Anda.';
+    empty.textContent = 'Tidak ditemukan bookmark duplikat pada kategori ini.';
     el.duplicatesList.appendChild(empty);
     return;
   }
 
-  for (const group of groups) {
+  el.duplicatesMetaBar.hidden = false;
+  el.duplicatesRangeText.textContent =
+    'Menampilkan ' + page.startIndex + '–' + page.endIndex + ' dari ' + page.totalItems + ' grup duplikat';
+
+  for (const group of page.items) {
     const wrap = document.createElement('div');
     wrap.className = 'dup-group';
 
@@ -1389,6 +1901,7 @@ function renderDuplicates() {
       }
       await loadBookmarksFromBrowser();
       renderBookmarks();
+      renderAnalyzer();
       renderDuplicates();
       showNotice('Menghapus ' + toRemove.length + ' bookmark duplikat.');
     });
@@ -1423,6 +1936,12 @@ function renderDuplicates() {
 
     el.duplicatesList.appendChild(wrap);
   }
+
+  renderPaginationNav(el.duplicatesPagination, page, 'grup duplikat', (nextPage) => {
+    state.dupPage = nextPage;
+    renderDuplicates();
+    el.duplicatesMetaBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 
 function renderExportJson() {
@@ -1443,6 +1962,7 @@ function renderAll() {
   el.autoSortToggle.checked = Boolean(state.settings.autoSortOnCreate);
   renderCategorySelects();
   renderRules();
+  renderAnalyzer();
   renderBookmarks();
   renderAliases();
   renderDuplicates();
@@ -1603,6 +2123,7 @@ el.ruleForm.addEventListener('submit', async (e) => {
   await persistAll();
   resetRuleForm();
   renderRules();
+  renderAnalyzer();
 });
 
 for (const inputEl of [
@@ -1646,20 +2167,60 @@ el.addTagForm.addEventListener('submit', async (e) => {
 });
 
 el.bookmarkSearchInput.addEventListener('input', renderBookmarks);
+
+el.openAnalyzerFromCalloutBtn.addEventListener('click', () => switchTab('analyzer'));
+el.promoteAllAnalyzerBtn.addEventListener('click', async () => {
+  if (!state.cleanProposals.length) return;
+  let maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+  const count = state.cleanProposals.length;
+  for (const prop of state.cleanProposals) {
+    maxPrio++;
+    state.rules.push(buildRuleFromProposal(prop, maxPrio));
+  }
+  await persistAll();
+  renderRules();
+  renderAnalyzer();
+  showNotice(count + ' usulan aturan bebas konflik berhasil diresmikan.');
+});
+el.rescanAnalyzerBtn.addEventListener('click', async () => {
+  state.analyzerOverrides = {};
+  state.analyzerPage = 1;
+  await loadBookmarksFromBrowser();
+  renderAnalyzer();
+  showNotice('Struktur folder alami dipindai ulang berdasarkan bookmark browser terbaru.');
+});
+
+for (const btn of el.dupFilterButtons) {
+  btn.addEventListener('click', () => {
+    state.dupFilter = btn.dataset.dupFilter || 'all';
+    state.dupPage = 1;
+    renderDuplicates();
+  });
+}
+
+el.dupPageSizeSelect.addEventListener('change', () => {
+  state.dupPageSize = Number(el.dupPageSizeSelect.value) || 10;
+  state.dupPage = 1;
+  renderDuplicates();
+});
+
 el.rescanDuplicatesBtn.addEventListener('click', async () => {
   await loadBookmarksFromBrowser();
+  state.dupPage = 1;
   renderDuplicates();
   showNotice('Pemindaian duplikat selesai.');
 });
 
 el.stripTrackingToggle.addEventListener('change', async () => {
   state.settings.stripTrackingParams = el.stripTrackingToggle.checked;
+  state.dupPage = 1;
   await persistAll();
   renderDuplicates();
 });
 
 el.minSegmentsSelect.addEventListener('change', async () => {
   state.settings.minPathSegmentsForCrossDomain = Number(el.minSegmentsSelect.value);
+  state.dupPage = 1;
   await persistAll();
   renderDuplicates();
 });
@@ -1773,6 +2334,8 @@ el.confirmSortBtn.addEventListener('click', async () => {
   el.previewModal.hidden = true;
   await loadBookmarksFromBrowser();
   renderBookmarks();
+  renderAnalyzer();
+  renderDuplicates();
   showNotice(moved + ' bookmark berhasil dipindahkan sesuai aturan.');
 });
 

@@ -142,4 +142,10 @@ export interface TestCaseResult {
   detail: string;
 }
 
-export type ActiveTab = 'bookmarks' | 'rules' | 'duplicates' | 'import-export' | 'testing';
+export type ActiveTab =
+  | 'bookmarks'
+  | 'rules'
+  | 'analyzer'
+  | 'duplicates'
+  | 'import-export'
+  | 'testing';
