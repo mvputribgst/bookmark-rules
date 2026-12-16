@@ -1,3 +1,4 @@
+import { readPngDimensions } from '../utils/pngIconGenerator';
 import type { ZipFileEntry } from '../utils/zipBuilder';
 
 export interface BundleValidationIssue {
@@ -13,6 +14,7 @@ export interface BundleFileSummary {
   sizeBytes: number;
   lineCount: number;
   hasUnsafePatterns: boolean;
+  isBinary?: boolean;
 }
 
 export interface Mv3BundleReport {
@@ -31,13 +33,31 @@ const DEPRECATED_MV2_KEYS = ['browser_action', 'page_action', 'background.script
 
 /**
  * Static validator & security linter for Chrome / Brave Manifest V3 extension bundles.
- * Inspects manifest schema, file cross-references, CSP inline-script bans, and zero-network guarantees.
+ * Inspects manifest schema, PNG icons, file cross-references, CSP inline-script bans, and zero-network guarantees.
  */
 export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleReport {
   const fileMap = new Map<string, string>();
+  const binaryMap = new Map<string, Uint8Array>();
   const files: BundleFileSummary[] = [];
 
   for (const entry of entries) {
+    const isBinary = entry.content instanceof Uint8Array || /\.(png|ico|webp)$/i.test(entry.name);
+    if (isBinary) {
+      const bytes =
+        entry.content instanceof Uint8Array
+          ? entry.content
+          : new TextEncoder().encode(entry.content);
+      binaryMap.set(entry.name, bytes);
+      files.push({
+        name: entry.name,
+        sizeBytes: bytes.byteLength,
+        lineCount: 0,
+        hasUnsafePatterns: false,
+        isBinary: true,
+      });
+      continue;
+    }
+
     const text =
       typeof entry.content === 'string' ? entry.content : new TextDecoder().decode(entry.content);
     fileMap.set(entry.name, text);
@@ -57,6 +77,7 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
       sizeBytes: new TextEncoder().encode(text).length,
       lineCount: text.split('\n').length,
       hasUnsafePatterns: hasUnsafe,
+      isBinary: false,
     });
   }
 
@@ -81,7 +102,38 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
       : 'manifest.json hilang atau tidak valid',
   });
 
-  // 2. Deprecated MV2 keys check
+  // 2. Official PNG Icons check (16, 32, 48, 128 px)
+  const iconMap = (manifest?.icons as Record<string, unknown> | undefined) ?? {};
+  const requiredIconSizes = [16, 32, 48, 128];
+  const iconErrors: string[] = [];
+  for (const size of requiredIconSizes) {
+    const iconPath = typeof iconMap[String(size)] === 'string' ? String(iconMap[String(size)]) : '';
+    if (!iconPath) {
+      iconErrors.push(`manifest.icons["${size}"] hilang`);
+      continue;
+    }
+    const bytes = binaryMap.get(iconPath);
+    if (!bytes) {
+      iconErrors.push(`${iconPath} tidak ada dalam bundel`);
+      continue;
+    }
+    const dims = readPngDimensions(bytes);
+    if (!dims || dims.width !== size || dims.height !== size) {
+      iconErrors.push(`${iconPath} bukan PNG ${size}×${size}px yang valid`);
+    }
+  }
+  checks.push({
+    id: 'manifest-icons',
+    category: 'manifest',
+    label: 'Ikon PNG resmi ekstensi (16, 32, 48, 128 px) lengkap & valid',
+    passed: iconErrors.length === 0,
+    detail:
+      iconErrors.length === 0
+        ? 'Seluruh 4 berkas PNG (16×16, 32×32, 48×48, 128×128 px) lolos verifikasi signature PNG & dimensi IHDR.'
+        : `Masalah ikon: ${iconErrors.join('; ')}`,
+  });
+
+  // 3. Deprecated MV2 keys check
   const foundDeprecated: string[] = [];
   if (manifest) {
     if ('browser_action' in manifest) foundDeprecated.push('browser_action');
@@ -103,7 +155,7 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
         : `Ditemukan properti MV2 usang: ${foundDeprecated.join(', ')}`,
   });
 
-  // 3. Cross-reference check: service_worker, default_popup, options_ui.page & ES module imports
+  // 4. Cross-reference check: service_worker, default_popup, options_ui.page & ES module imports
   const bgObj = (manifest?.background as Record<string, unknown> | undefined) ?? {};
   const actionObj = (manifest?.action as Record<string, unknown> | undefined) ?? {};
   const optionsObj = (manifest?.options_ui as Record<string, unknown> | undefined) ?? {};
@@ -136,7 +188,7 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
         : `Berkas tidak ditemukan: ${missingRefs.join(', ')}`,
   });
 
-  // 4. MV3 CSP Strict Check on popup.html & options.html (no inline scripts or inline on* handlers)
+  // 5. MV3 CSP Strict Check on popup.html & options.html (no inline scripts or inline on* handlers)
   const htmlPages = [popupPath, optionsPath].filter(Boolean);
   const cspViolations: string[] = [];
   for (const page of htmlPages) {
@@ -160,7 +212,7 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
         : `Terdeteksi pelanggaran MV3 CSP pada: ${cspViolations.join(', ')}`,
   });
 
-  // 5. Static Security & Zero-Network Linter across all bundle files
+  // 6. Static Security & Zero-Network Linter across all bundle files
   const unsafeFiles = files.filter((f) => f.hasUnsafePatterns).map((f) => f.name);
   checks.push({
     id: 'static-zero-network-xss',
@@ -173,21 +225,25 @@ export function validateMv3ExtensionBundle(entries: ZipFileEntry[]): Mv3BundleRe
         : `Pola tidak aman ditemukan di: ${unsafeFiles.join(', ')}`,
   });
 
-  // 6. Service worker concurrency & internal URL safety check
+  // 7. Service worker concurrency, lifecycle & cleanup safety check
   const bgContent = fileMap.get(swPath) ?? '';
   const hasInternalProtocolGuard = bgContent.includes('https?:');
   const hasTryCatchGuard = bgContent.includes('try {') && bgContent.includes('catch');
-  const hasQueueGuard = bgContent.includes('folderQueue');
+  const hasQueueGuard = bgContent.includes('folderQueue') && bgContent.includes('storageQueue');
+  const hasLifecycleGuards =
+    bgContent.includes('chrome.runtime.onInstalled.addListener') &&
+    bgContent.includes('chrome.bookmarks.onRemoved.addListener');
   checks.push({
     id: 'sw-stability-guards',
     category: 'compatibility',
-    label: 'Ketahanan Service Worker (antrean folder paralel & filter URL internal)',
-    passed: hasInternalProtocolGuard && hasTryCatchGuard && hasQueueGuard,
+    label: 'Ketahanan Service Worker (onInstalled, cleanup onRemoved, mutex folder & storage)',
+    passed:
+      hasInternalProtocolGuard && hasTryCatchGuard && hasQueueGuard && hasLifecycleGuards,
     detail:
-      'background.js dilengkapi antrean serial pembuatan folder (anti-duplikat saat Sync), filter protokol non-HTTP (chrome://, brave://), dan blok try/catch aman.',
+      'background.js dilengkapi inisialisasi onInstalled non-destruktif, pembersihan metadata onRemoved rekursif, mutex folderQueue & storageQueue, serta filter protokol internal.',
   });
 
-  // 7. Standalone self-test included in package
+  // 8. Standalone self-test included in package
   checks.push({
     id: 'self-test-included',
     category: 'compatibility',

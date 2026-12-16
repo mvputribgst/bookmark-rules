@@ -7,17 +7,40 @@ interface Mv3BundleInspectorProps {
   packageFiles: ZipFileEntry[];
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
 export function Mv3BundleInspector({ packageFiles }: Mv3BundleInspectorProps) {
   const report = useMemo(() => validateMv3ExtensionBundle(packageFiles), [packageFiles]);
   const [selectedFile, setSelectedFile] = useState<string>('manifest.json');
 
-  const activeFileContent = useMemo(() => {
-    const found = packageFiles.find((f) => f.name === selectedFile) ?? packageFiles[0];
-    if (!found) return '';
-    return typeof found.content === 'string'
-      ? found.content
-      : new TextDecoder().decode(found.content);
-  }, [packageFiles, selectedFile]);
+  const activeFileEntry = useMemo(
+    () => packageFiles.find((f) => f.name === selectedFile) ?? packageFiles[0],
+    [packageFiles, selectedFile],
+  );
+
+  const activeFilePreview = useMemo(() => {
+    if (!activeFileEntry) return { kind: 'text' as const, content: '' };
+    if (activeFileEntry.content instanceof Uint8Array && /\.png$/i.test(activeFileEntry.name)) {
+      return {
+        kind: 'png' as const,
+        dataUrl: `data:image/png;base64,${uint8ArrayToBase64(activeFileEntry.content)}`,
+        bytes: activeFileEntry.content.byteLength,
+      };
+    }
+    return {
+      kind: 'text' as const,
+      content:
+        typeof activeFileEntry.content === 'string'
+          ? activeFileEntry.content
+          : new TextDecoder().decode(activeFileEntry.content),
+    };
+  }, [activeFileEntry]);
 
   const passedChecks = report.checks.filter((c) => c.passed).length;
 
@@ -111,7 +134,7 @@ export function Mv3BundleInspector({ packageFiles }: Mv3BundleInspectorProps) {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12">
-          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 divide-y divide-slate-200">
+          <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 divide-y divide-slate-200 max-h-[460px] overflow-y-auto">
             {report.files.map((file) => {
               const isSelected = selectedFile === file.name;
               return (
@@ -126,7 +149,8 @@ export function Mv3BundleInspector({ packageFiles }: Mv3BundleInspectorProps) {
                   <div className="min-w-0">
                     <p className="font-mono text-xs font-medium truncate">{file.name}</p>
                     <p className="mt-0.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                      {file.lineCount} baris · {(file.sizeBytes / 1024).toFixed(1)} KB
+                      {file.isBinary ? 'Aset biner PNG' : `${file.lineCount} baris`} ·{' '}
+                      {(file.sizeBytes / 1024).toFixed(1)} KB
                     </p>
                   </div>
                   <span
@@ -146,9 +170,22 @@ export function Mv3BundleInspector({ packageFiles }: Mv3BundleInspectorProps) {
               <span className="font-mono font-semibold text-slate-800">{selectedFile}</span>
               <span>Hanya baca · Siap diunduh dalam paket ZIP</span>
             </div>
-            <pre className="p-3.5 bg-white border border-slate-200 rounded-md font-mono text-[11px] leading-relaxed text-slate-800 max-h-96 overflow-auto">
-              {activeFileContent}
-            </pre>
+            {activeFilePreview.kind === 'png' ? (
+              <div className="p-6 bg-white border border-slate-200 rounded-md flex flex-col items-center justify-center gap-3 min-h-[220px]">
+                <img
+                  src={activeFilePreview.dataUrl}
+                  alt={`Pratinjau ${selectedFile}`}
+                  className="border border-slate-200 rounded-md bg-slate-50 p-2"
+                />
+                <p className="font-mono text-xs text-slate-500 tabular-nums">
+                  PNG RGBA resmi · {(activeFilePreview.bytes / 1024).toFixed(1)} KB
+                </p>
+              </div>
+            ) : (
+              <pre className="p-3.5 bg-white border border-slate-200 rounded-md font-mono text-[11px] leading-relaxed text-slate-800 max-h-96 overflow-auto">
+                {activeFilePreview.content}
+              </pre>
+            )}
           </div>
         </div>
       </section>

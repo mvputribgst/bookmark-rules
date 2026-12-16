@@ -618,6 +618,7 @@ input:focus, select:focus, textarea:focus {
 
 export function createOptionsJs(): string {
   return `// Bookmark Rules — Full Options Page Controller (100% Local, MV3 CSP Compliant)
+import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
 import {
   findDuplicateGroups,
   matchAllRules,
@@ -644,8 +645,8 @@ const state = {
     minPathSegmentsForCrossDomain: 2,
   },
   aliases: [],
-  categories: ['Pengembangan', 'Desain', 'Riset', 'Artikel', 'Keuangan', 'Belanja'],
-  tags: ['dokumentasi', 'review-kode', 'riset', 'referensi-ui', 'keamanan', 'baca-nanti'],
+  categories: ['Kerja', 'Riset', 'Baca Nanti'],
+  tags: ['penting', 'baca-nanti', 'referensi'],
   metadata: {}, // { [bookmarkId]: { tags: string[], category: string } }
   bookmarks: [],
   folderMap: new Map(),
@@ -793,8 +794,7 @@ async function loadInitialData() {
 
   if (!Array.isArray(stored.bookmark_rules_list)) {
     try {
-      const res = await fetch(chrome.runtime.getURL('default-rules.json'));
-      const defaults = await res.json();
+      const defaults = DEFAULT_EXTENSION_CONFIG || {};
       state.rules = Array.isArray(defaults.rules) ? defaults.rules : [];
       state.aliases = Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [];
       if (Array.isArray(defaults.categories)) state.categories = defaults.categories;

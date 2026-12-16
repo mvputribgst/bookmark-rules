@@ -2,13 +2,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {
-  SEED_CATEGORIES,
-  SEED_DOMAIN_ALIASES,
-  SEED_RULES,
-  SEED_SETTINGS,
-  SEED_TAGS,
-} from '../src/data/seedData';
 import { validateMv3ExtensionBundle } from '../src/engine/mv3Validator';
 import { extractVersionSectionFromChangelog } from '../src/engine/versioning';
 import {
@@ -16,6 +9,7 @@ import {
   CHROME_BRAVE_MANIFEST,
   EXTENSION_ZIP_ROOT_FOLDER,
 } from '../src/extension/manifestTemplate';
+import { MINIMAL_EXTENSION_DEFAULTS } from '../src/extension/minimalDefaults';
 import { buildZipArchive } from '../src/utils/zipBuilder';
 
 export const EXTENSION_ZIP_FILENAME = 'bookmark-rules-chrome-brave-mv3.zip';
@@ -100,13 +94,7 @@ export function buildExtensionReleaseArtifacts(
   const outputDir = path.resolve(options.outputDir ?? path.join('dist', 'extension'));
   const builtAtIso = options.builtAtIso ?? new Date().toISOString();
 
-  const packageFiles = buildExtensionPackageFiles({
-    rules: SEED_RULES,
-    categories: SEED_CATEGORIES,
-    tags: SEED_TAGS,
-    domainAliases: SEED_DOMAIN_ALIASES,
-    settings: SEED_SETTINGS,
-  });
+  const packageFiles = buildExtensionPackageFiles(MINIMAL_EXTENSION_DEFAULTS);
 
   const validation = validateMv3ExtensionBundle(packageFiles);
   if (!validation.valid) {

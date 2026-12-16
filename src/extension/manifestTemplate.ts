@@ -1,5 +1,7 @@
 import type { DomainAlias, ExtensionSettings, SortRule } from '../types/bookmark';
+import { getExtensionIconEntries } from '../utils/pngIconGenerator';
 import type { ZipFileEntry } from '../utils/zipBuilder';
+import { MINIMAL_EXTENSION_DEFAULTS } from './minimalDefaults';
 import {
   createOptionsCss,
   createOptionsHtml,
@@ -24,9 +26,21 @@ export const CHROME_BRAVE_MANIFEST = {
   description:
     'Sortir bookmark otomatis berdasarkan domain, path, tag, dan kategori serta deteksi duplikat lintas domain. 100% lokal tanpa pelacakan.',
   permissions: ['bookmarks', 'storage', 'activeTab'],
+  icons: {
+    '16': 'icons/icon-16.png',
+    '32': 'icons/icon-32.png',
+    '48': 'icons/icon-48.png',
+    '128': 'icons/icon-128.png',
+  },
   action: {
     default_title: 'Bookmark Rules (Alt+Shift+D)',
     default_popup: 'popup.html',
+    default_icon: {
+      '16': 'icons/icon-16.png',
+      '32': 'icons/icon-32.png',
+      '48': 'icons/icon-48.png',
+      '128': 'icons/icon-128.png',
+    },
   },
   commands: {
     _execute_action: {
@@ -78,12 +92,28 @@ export function auditExtensionManifest(
   const hasForbidden = permissions.some((p) => forbiddenPermissions.includes(p));
   const onlyAllowed = permissions.every((p) => allowedMinimal.has(p));
 
+  const icons =
+    manifest.icons && typeof manifest.icons === 'object'
+      ? (manifest.icons as Record<string, unknown>)
+      : {};
+  const hasRequiredIcons = ['16', '32', '48', '128'].every(
+    (size) => typeof icons[size] === 'string' && String(icons[size]).endsWith('.png'),
+  );
+
   return [
     {
       id: 'mv3',
       label: 'Standar Manifest V3 (Chrome 109+ & Brave 1.48+)',
       passed: manifest.manifest_version === 3 && Boolean(manifest.minimum_chrome_version),
       detail: `manifest_version: 3, minimum_chrome_version: ${String(manifest.minimum_chrome_version ?? '-')} dengan service worker ES module, pintasan Alt+Shift+D, dan halaman Opsi penuh.`,
+    },
+    {
+      id: 'official-icons',
+      label: 'Ikon PNG Resmi Lengkap (16, 32, 48, 128 px)',
+      passed: hasRequiredIcons,
+      detail: hasRequiredIcons
+        ? 'Ikon PNG resmi 16px, 32px, 48px, dan 128px terdaftar pada manifest.icons & action.default_icon (siap Chrome Web Store).'
+        : 'Manifest belum mendaftarkan ikon PNG lengkap 16/32/48/128 px.',
     },
     {
       id: 'minimal-perms',
@@ -718,12 +748,61 @@ export function validateDraftRule(draft, existingRules) {
 
 function createBackgroundJs(): string {
   return `// Bookmark Rules — Manifest V3 Background Service Worker (Chrome & Brave)
+import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
 import { extractHashtagsFromTitle, matchRule } from './rules-engine.js';
 
-// Mutex queue prevents duplicate folder creation during rapid Chrome/Brave Sync or HTML import bursts
+// Mutex queue mencegah pembuatan folder duplikat saat Chrome/Brave Sync atau impor HTML paralel
 let folderQueue = Promise.resolve();
-// Tracks URLs currently being saved via the extension popup so onCreated does not double-process them
+// Mutex queue mencegah race-condition saling menimpa pada penulisan chrome.storage.local
+let storageQueue = Promise.resolve();
+// Melacak URL yang sedang disimpan lewat popup agar onCreated tidak memproses ganda
 const popupManagedUrls = new Set();
+
+function enqueueStorageWrite(taskFn) {
+  const nextTask = storageQueue.then(() => taskFn());
+  storageQueue = nextTask.catch(() => {});
+  return nextTask;
+}
+
+async function ensureDefaultStorageInitialized() {
+  return enqueueStorageWrite(async () => {
+    const existing = await chrome.storage.local.get([
+      'bookmark_rules_list',
+      'bookmark_rules_settings',
+      'bookmark_rules_aliases',
+      'bookmark_rules_categories',
+      'bookmark_rules_tags',
+      'bookmark_rules_metadata',
+    ]);
+    // Jangan pernah menimpa aturan milik pengguna yang sudah ada saat ekstensi diperbarui
+    if (Array.isArray(existing.bookmark_rules_list)) return;
+
+    const defaults = DEFAULT_EXTENSION_CONFIG || {};
+    await chrome.storage.local.set({
+      bookmark_rules_list: Array.isArray(defaults.rules) ? defaults.rules : [],
+      bookmark_rules_settings: {
+        autoSortOnCreate: false,
+        confirmBeforeManualSort: true,
+        stripTrackingParams: true,
+        minPathSegmentsForCrossDomain: 2,
+        ...(defaults.settings || {}),
+      },
+      bookmark_rules_aliases: Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [],
+      bookmark_rules_categories: Array.isArray(defaults.categories) ? defaults.categories : [],
+      bookmark_rules_tags: Array.isArray(defaults.tags) ? defaults.tags : [],
+      bookmark_rules_metadata:
+        existing.bookmark_rules_metadata && typeof existing.bookmark_rules_metadata === 'object'
+          ? existing.bookmark_rules_metadata
+          : {},
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureDefaultStorageInitialized().catch((err) => {
+    console.warn('[Bookmark Rules] Gagal menginisialisasi konfigurasi awal:', err);
+  });
+});
 
 async function getConfig() {
   try {
@@ -749,6 +828,40 @@ async function getConfig() {
       knownTags: [],
     };
   }
+}
+
+async function upsertBookmarkMetadataSerialized(bookmarkId, tags, category) {
+  return enqueueStorageWrite(async () => {
+    const data = await chrome.storage.local.get(['bookmark_rules_metadata', 'bookmark_rules_tags']);
+    const currentMeta =
+      data.bookmark_rules_metadata && typeof data.bookmark_rules_metadata === 'object'
+        ? data.bookmark_rules_metadata
+        : {};
+    const currentTags = Array.isArray(data.bookmark_rules_tags) ? data.bookmark_rules_tags : [];
+
+    const nextMeta = {
+      ...currentMeta,
+      [String(bookmarkId)]: { tags, category },
+    };
+    const nextKnownTags = Array.from(new Set([...currentTags, ...tags]));
+    await chrome.storage.local.set({
+      bookmark_rules_metadata: nextMeta,
+      bookmark_rules_tags: nextKnownTags,
+    });
+  });
+}
+
+function collectRemovedNodeIds(rootId, node, acc = new Set()) {
+  if (rootId) acc.add(String(rootId));
+  if (node && typeof node === 'object') {
+    if (node.id) acc.add(String(node.id));
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        collectRemovedNodeIds(null, child, acc);
+      }
+    }
+  }
+  return acc;
 }
 
 async function resolveDefaultRootId() {
@@ -789,7 +902,8 @@ async function saveBookmarkFromPopup(payload) {
     return { ok: false, error: 'Hanya URL http:// atau https:// yang dapat disimpan.' };
   }
 
-  const { rules, settings, metadata, knownTags } = await getConfig();
+  await ensureDefaultStorageInitialized();
+  const { rules, settings } = await getConfig();
   const { cleanTitle, extractedTags } = extractHashtagsFromTitle(payload?.title || rawUrl);
   const inputTags = Array.isArray(payload?.tags) ? payload.tags : [];
   const combinedTags = Array.from(
@@ -850,15 +964,7 @@ async function saveBookmarkFromPopup(payload) {
     }
   }
 
-  const nextMeta = {
-    ...metadata,
-    [bookmarkId]: { tags: finalTags, category: finalCategory },
-  };
-  const nextKnownTags = Array.from(new Set([...knownTags, ...finalTags]));
-  await chrome.storage.local.set({
-    bookmark_rules_metadata: nextMeta,
-    bookmark_rules_tags: nextKnownTags,
-  });
+  await upsertBookmarkMetadataSerialized(bookmarkId, finalTags, finalCategory);
 
   return {
     ok: true,
@@ -889,7 +995,8 @@ chrome.bookmarks.onCreated.addListener(async (id, bookmark) => {
     if (!/^https?:\\/\\//i.test(bookmark.url)) return;
     if (popupManagedUrls.has(bookmark.url)) return;
 
-    const { rules, settings, metadata, knownTags } = await getConfig();
+    await ensureDefaultStorageInitialized();
+    const { rules, settings, metadata } = await getConfig();
     const existingMeta = metadata[id] || { tags: [], category: '' };
     const { cleanTitle, extractedTags } = extractHashtagsFromTitle(bookmark.title || '');
 
@@ -931,18 +1038,41 @@ chrome.bookmarks.onCreated.addListener(async (id, bookmark) => {
     }
 
     if (metaChanged) {
-      const nextMeta = {
-        ...metadata,
-        [id]: { tags: mergedTags, category: finalCategory },
-      };
-      const nextKnownTags = Array.from(new Set([...knownTags, ...mergedTags]));
-      await chrome.storage.local.set({
-        bookmark_rules_metadata: nextMeta,
-        bookmark_rules_tags: nextKnownTags,
-      });
+      await upsertBookmarkMetadataSerialized(id, mergedTags, finalCategory);
     }
   } catch (err) {
     console.warn('[Bookmark Rules] Gagal memproses bookmark baru secara aman:', err);
+  }
+});
+
+// Bersihkan metadata yatim secara otomatis saat bookmark atau seluruh folder dihapus pengguna
+chrome.bookmarks.onRemoved.addListener(async (id, removeInfo) => {
+  try {
+    const removedIds = collectRemovedNodeIds(id, removeInfo?.node);
+    if (removedIds.size === 0) return;
+
+    await enqueueStorageWrite(async () => {
+      const data = await chrome.storage.local.get(['bookmark_rules_metadata']);
+      const currentMeta =
+        data.bookmark_rules_metadata && typeof data.bookmark_rules_metadata === 'object'
+          ? data.bookmark_rules_metadata
+          : null;
+      if (!currentMeta) return;
+
+      let changed = false;
+      const nextMeta = { ...currentMeta };
+      for (const removedId of removedIds) {
+        if (Object.prototype.hasOwnProperty.call(nextMeta, removedId)) {
+          delete nextMeta[removedId];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await chrome.storage.local.set({ bookmark_rules_metadata: nextMeta });
+      }
+    });
+  } catch (err) {
+    console.warn('[Bookmark Rules] Gagal membersihkan metadata bookmark terhapus:', err);
   }
 });
 `;
@@ -1088,7 +1218,8 @@ button { padding: 8px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 
 }
 
 function createPopupJs(): string {
-  return `import { extractHashtagsFromTitle, findDuplicateGroups, matchRule } from './rules-engine.js';
+  return `import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
+import { extractHashtagsFromTitle, findDuplicateGroups, matchRule } from './rules-engine.js';
 
 const ruleCountSummary = document.getElementById('ruleCountSummary');
 const openOptionsBtn = document.getElementById('openOptionsBtn');
@@ -1309,16 +1440,15 @@ async function init() {
     const metadata = stored.bookmark_rules_metadata || {};
 
     if (!Array.isArray(rules)) {
-      const res = await fetch(chrome.runtime.getURL('default-rules.json'));
-      const defaults = await res.json();
-      rules = defaults.rules || [];
+      const defaults = DEFAULT_EXTENSION_CONFIG || {};
+      rules = Array.isArray(defaults.rules) ? defaults.rules : [];
       settings = defaults.settings || { autoSortOnCreate: false };
-      categories = defaults.categories || [];
-      tags = defaults.tags || [];
+      categories = Array.isArray(defaults.categories) ? defaults.categories : [];
+      tags = Array.isArray(defaults.tags) ? defaults.tags : [];
       await chrome.storage.local.set({
         bookmark_rules_list: rules,
         bookmark_rules_settings: settings,
-        bookmark_rules_aliases: defaults.domainAliases || [],
+        bookmark_rules_aliases: Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [],
         bookmark_rules_categories: categories,
         bookmark_rules_tags: tags,
       });
@@ -1482,7 +1612,7 @@ function runCheck(name, fn) {
   console.log('OK:', name);
 }
 
-runCheck('manifest.json valid Manifest V3 dengan options_ui, pintasan keyboard & izin minimal', () => {
+runCheck('manifest.json valid Manifest V3 dengan ikon PNG lengkap, options_ui, pintasan keyboard & izin minimal', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.permissions, ['bookmarks', 'storage', 'activeTab']);
@@ -1490,6 +1620,23 @@ runCheck('manifest.json valid Manifest V3 dengan options_ui, pintasan keyboard &
   assert.ok(manifest.commands?._execute_action?.suggested_key?.default);
   assert.equal(manifest.host_permissions, undefined);
   assert.ok(manifest.content_security_policy.extension_pages.includes("connect-src 'none'"));
+  for (const size of ['16', '32', '48', '128']) {
+    const iconRel = manifest.icons?.[size];
+    assert.ok(iconRel, 'Ikon ukuran ' + size + ' wajib terdaftar di manifest.icons');
+    const bytes = fs.readFileSync(path.join(root, iconRel));
+    assert.deepEqual(Array.from(bytes.subarray(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    assert.equal(view.getUint32(16, false), Number(size));
+    assert.equal(view.getUint32(20, false), Number(size));
+  }
+});
+
+runCheck('background.js dilengkapi onInstalled, pembersihan onRemoved, dan antrean storageQueue', () => {
+  const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  assert.ok(bg.includes('chrome.runtime.onInstalled.addListener'), 'onInstalled wajib ada');
+  assert.ok(bg.includes('chrome.bookmarks.onRemoved.addListener'), 'onRemoved cleanup wajib ada');
+  assert.ok(bg.includes('storageQueue'), 'Antrean storageQueue mutex wajib ada');
+  assert.ok(bg.includes('folderQueue'), 'Antrean folderQueue mutex wajib ada');
 });
 
 runCheck('popup.html dan options.html mematuhi CSP Manifest V3 (tanpa inline script / onclick)', () => {
@@ -1590,28 +1737,34 @@ node tests/extension-self-test.mjs
 `;
 }
 
-export function buildExtensionPackageFiles(config: {
-  rules: SortRule[];
-  categories: string[];
-  tags: string[];
-  domainAliases: DomainAlias[];
-  settings: ExtensionSettings;
-}): ZipFileEntry[] {
-  const defaultRulesJson = JSON.stringify(
-    {
-      schemaVersion: 1,
-      app: 'bookmark-rules-extension',
-      exportedAt: new Date().toISOString(),
-      ...config,
-    },
-    null,
-    2,
-  );
+export function buildExtensionPackageFiles(
+  config: {
+    rules: SortRule[];
+    categories: string[];
+    tags: string[];
+    domainAliases: DomainAlias[];
+    settings: ExtensionSettings;
+  } = MINIMAL_EXTENSION_DEFAULTS,
+): ZipFileEntry[] {
+  const defaultPayload = {
+    schemaVersion: 1,
+    app: 'bookmark-rules-extension',
+    exportedAt: new Date().toISOString(),
+    ...config,
+  };
+  const defaultRulesJson = JSON.stringify(defaultPayload, null, 2);
+  const defaultRulesJs = `// Konfigurasi awal lokal (tanpa fetch agar 100% patuh CSP connect-src 'none')\nexport const DEFAULT_EXTENSION_CONFIG = ${defaultRulesJson};\n`;
+
+  const iconEntries: ZipFileEntry[] = getExtensionIconEntries().map((icon) => ({
+    name: icon.name,
+    content: icon.bytes,
+  }));
 
   return [
     { name: 'manifest.json', content: JSON.stringify(CHROME_BRAVE_MANIFEST, null, 2) },
     { name: 'background.js', content: createBackgroundJs() },
     { name: 'rules-engine.js', content: createRulesEngineJs() },
+    { name: 'default-rules.js', content: defaultRulesJs },
     { name: 'popup.html', content: createPopupHtml() },
     { name: 'popup.css', content: createPopupCss() },
     { name: 'popup.js', content: createPopupJs() },
@@ -1619,6 +1772,7 @@ export function buildExtensionPackageFiles(config: {
     { name: 'options.css', content: createOptionsCss() },
     { name: 'options.js', content: createOptionsJs() },
     { name: 'default-rules.json', content: defaultRulesJson },
+    ...iconEntries,
     { name: 'tests/extension-self-test.mjs', content: createSelfTestScriptMjs() },
     { name: 'README.md', content: createReadmeMd() },
   ];

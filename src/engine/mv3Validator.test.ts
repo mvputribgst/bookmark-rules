@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import {
   SEED_CATEGORIES,
   SEED_DOMAIN_ALIASES,
@@ -15,6 +17,8 @@ import {
   buildExtensionPackageFiles,
   EXTENSION_ZIP_ROOT_FOLDER,
 } from '../extension/manifestTemplate';
+import { MINIMAL_EXTENSION_DEFAULTS } from '../extension/minimalDefaults';
+import { getExtensionIconEntries, readPngDimensions } from '../utils/pngIconGenerator';
 import { buildZipArchive } from '../utils/zipBuilder';
 import { validateMv3ExtensionBundle } from './mv3Validator';
 
@@ -130,3 +134,203 @@ test('[Bundel Ekstensi MV3] Arsip ZIP membungkus seluruh berkas dalam satu folde
     );
   }
 });
+
+test('[Bundel Ekstensi MV3] Semua ikon PNG (16/32/48/128) ter-encode valid dengan zlib IDAT & preset minimal non-intrusif', () => {
+  const icons = getExtensionIconEntries();
+  assert.deepEqual(
+    icons.map((i) => i.size),
+    [16, 32, 48, 128],
+  );
+
+  for (const icon of icons) {
+    const dims = readPngDimensions(icon.bytes);
+    assert.deepEqual(dims, { width: icon.size, height: icon.size });
+
+    // Cari chunk IDAT dan dekompresi dengan zlib.inflateSync standar Node
+    const view = new DataView(icon.bytes.buffer, icon.bytes.byteOffset, icon.bytes.byteLength);
+    let pos = 8;
+    let idatData: Uint8Array | null = null;
+    while (pos + 12 <= icon.bytes.length) {
+      const length = view.getUint32(pos, false);
+      const type = String.fromCharCode(
+        icon.bytes[pos + 4],
+        icon.bytes[pos + 5],
+        icon.bytes[pos + 6],
+        icon.bytes[pos + 7],
+      );
+      if (type === 'IDAT') {
+        idatData = icon.bytes.subarray(pos + 8, pos + 8 + length);
+        break;
+      }
+      pos += 12 + length;
+    }
+    assert.ok(idatData, `Chunk IDAT wajib ada di ${icon.name}`);
+    const inflated = inflateSync(idatData);
+    assert.equal(inflated.length, (icon.size * 4 + 1) * icon.size);
+  }
+
+  // Pastikan preset bawaan produksi seminimal mungkin & non-intrusif
+  assert.equal(MINIMAL_EXTENSION_DEFAULTS.rules.length, 1);
+  assert.equal(MINIMAL_EXTENSION_DEFAULTS.rules[0].enabled, false);
+  assert.equal(MINIMAL_EXTENSION_DEFAULTS.settings.autoSortOnCreate, false);
+});
+
+test('[Service Worker MV3] background.js: onInstalled non-destruktif, storageQueue anti-race 10 paralel, dan onRemoved rekursif', async () => {
+  const files = buildExtensionPackageFiles(MINIMAL_EXTENSION_DEFAULTS);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bookmark-rules-sw-'));
+
+  try {
+    for (const file of files) {
+      const target = path.join(tempDir, file.name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (typeof file.content === 'string') {
+        fs.writeFileSync(target, file.content, 'utf8');
+      } else {
+        fs.writeFileSync(target, file.content);
+      }
+    }
+
+    const storageState: Record<string, unknown> = {};
+    const listeners = {
+      onInstalled: [] as Array<() => void>,
+      onCreated: [] as Array<(id: string, bookmark: Record<string, unknown>) => Promise<void>>,
+      onRemoved: [] as Array<(id: string, removeInfo: Record<string, unknown>) => Promise<void>>,
+    };
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const mockChrome = {
+      storage: {
+        local: {
+          async get(keys: string[]) {
+            await delay(2);
+            const out: Record<string, unknown> = {};
+            for (const k of keys) {
+              if (k in storageState) out[k] = structuredClone(storageState[k]);
+            }
+            return out;
+          },
+          async set(obj: Record<string, unknown>) {
+            await delay(2);
+            for (const [k, v] of Object.entries(obj)) {
+              storageState[k] = structuredClone(v);
+            }
+          },
+        },
+      },
+      runtime: {
+        onInstalled: {
+          addListener(fn: () => void) {
+            listeners.onInstalled.push(fn);
+          },
+        },
+        onMessage: {
+          addListener() {
+            // noop
+          },
+        },
+      },
+      bookmarks: {
+        onCreated: {
+          addListener(fn: (id: string, bookmark: Record<string, unknown>) => Promise<void>) {
+            listeners.onCreated.push(fn);
+          },
+        },
+        onRemoved: {
+          addListener(fn: (id: string, removeInfo: Record<string, unknown>) => Promise<void>) {
+            listeners.onRemoved.push(fn);
+          },
+        },
+        async update() {
+          return {};
+        },
+        async move() {
+          return {};
+        },
+        async getTree() {
+          return [{ id: '0', children: [{ id: '1', title: 'Bookmarks Bar', children: [] }] }];
+        },
+        async getChildren() {
+          return [];
+        },
+        async create(node: Record<string, unknown>) {
+          return { id: 'folder-new', ...node };
+        },
+      },
+    };
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    (globalThis as Record<string, unknown>).chrome = mockChrome;
+
+    try {
+      await import(pathToFileURL(path.join(tempDir, 'background.js')).href);
+
+      // 1. onInstalled pertama kali mengisi preset minimal (1 aturan nonaktif, autoSort false)
+      assert.equal(listeners.onInstalled.length, 1);
+      listeners.onInstalled[0]();
+      await delay(30);
+
+      const seededRules = storageState.bookmark_rules_list as Array<{ enabled: boolean }>;
+      assert.equal(seededRules.length, 1);
+      assert.equal(seededRules[0].enabled, false);
+      assert.equal(
+        (storageState.bookmark_rules_settings as { autoSortOnCreate: boolean }).autoSortOnCreate,
+        false,
+      );
+
+      // 2. onInstalled ulang (saat update ekstensi) TIDAK boleh menimpa aturan milik pengguna
+      storageState.bookmark_rules_list = [{ id: 'user-custom', name: 'Aturan Pengguna', enabled: true }];
+      listeners.onInstalled[0]();
+      await delay(30);
+      assert.equal((storageState.bookmark_rules_list as Array<{ id: string }>)[0].id, 'user-custom');
+
+      // 3. 10 event onCreated paralel dengan #tag tidak boleh saling menimpa metadata (storageQueue mutex)
+      await Promise.all(
+        Array.from({ length: 10 }, (_, idx) =>
+          listeners.onCreated[0](`bm-${idx}`, {
+            id: `bm-${idx}`,
+            parentId: '1',
+            title: `Artikel Uji ${idx} #tag-${idx}`,
+            url: `https://example.com/post/${idx}`,
+          }),
+        ),
+      );
+      const metaAfterCreate = storageState.bookmark_rules_metadata as Record<
+        string,
+        { tags: string[]; category: string }
+      >;
+      for (let i = 0; i < 10; i++) {
+        assert.deepEqual(metaAfterCreate[`bm-${i}`]?.tags, [`tag-${i}`]);
+      }
+
+      // 4. onRemoved membersihkan bookmark tunggal DAN seluruh bookmark dalam folder terhapus secara rekursif
+      await listeners.onRemoved[0]('bm-0', { node: { id: 'bm-0', title: 'Artikel Uji 0' } });
+      await listeners.onRemoved[0]('folder-del', {
+        node: {
+          id: 'folder-del',
+          title: 'Folder Lama',
+          children: [
+            { id: 'bm-1', url: 'https://example.com/post/1' },
+            {
+              id: 'sub-folder',
+              children: [{ id: 'bm-2', url: 'https://example.com/post/2' }],
+            },
+          ],
+        },
+      });
+      const metaAfterRemove = storageState.bookmark_rules_metadata as Record<string, unknown>;
+      assert.equal('bm-0' in metaAfterRemove, false);
+      assert.equal('bm-1' in metaAfterRemove, false);
+      assert.equal('bm-2' in metaAfterRemove, false);
+      assert.equal('bm-3' in metaAfterRemove, true);
+    } finally {
+      if (prevChrome === undefined) {
+        delete (globalThis as Record<string, unknown>).chrome;
+      } else {
+        (globalThis as Record<string, unknown>).chrome = prevChrome;
+      }
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+

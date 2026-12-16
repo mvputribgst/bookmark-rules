@@ -11,6 +11,7 @@ import {
   CHROME_BRAVE_MANIFEST,
   EXTENSION_ZIP_ROOT_FOLDER,
 } from '../extension/manifestTemplate';
+import { MINIMAL_EXTENSION_DEFAULTS } from '../extension/minimalDefaults';
 import type {
   DomainAlias,
   ExtensionSettings,
@@ -63,6 +64,7 @@ export function TestingPackageView({
   const [results, setResults] = useState<TestCaseResult[]>([]);
   const [running, setRunning] = useState(false);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
+  const [useMinimalDefaults, setUseMinimalDefaults] = useState(true);
 
   // Interactive 360px popup simulator state ("Simpan Tab Ini + Tag")
   const [simTitle, setSimTitle] = useState('Panduan Zero-Trust Ekstensi Chrome');
@@ -135,14 +137,18 @@ export function TestingPackageView({
 
   const packageFiles = useMemo(
     () =>
-      buildExtensionPackageFiles({
-        rules,
-        categories,
-        tags,
-        domainAliases,
-        settings,
-      }),
-    [rules, categories, tags, domainAliases, settings],
+      buildExtensionPackageFiles(
+        useMinimalDefaults
+          ? MINIMAL_EXTENSION_DEFAULTS
+          : {
+              rules,
+              categories,
+              tags,
+              domainAliases,
+              settings,
+            },
+      ),
+    [useMinimalDefaults, rules, categories, tags, domainAliases, settings],
   );
 
   const handleRunTests = async () => {
@@ -452,6 +458,23 @@ export function TestingPackageView({
                 Unduh Ekstensi (.zip)
               </button>
             </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-slate-50 border border-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useMinimalDefaults}
+                onChange={(e) => setUseMinimalDefaults(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="text-xs text-slate-700 leading-relaxed">
+                <strong className="font-semibold text-slate-900">
+                  Gunakan bawaan minimal (Direkomendasikan)
+                </strong>{' '}
+                — Hanya menyertakan 1 contoh aturan dalam kondisi nonaktif agar ekstensi tidak
+                membuat folder atau memindahkan bookmark tanpa persetujuan Anda. Hapus centang bila
+                ingin menyertakan {rules.length} aturan aktif dari simulator ini.
+              </span>
+            </label>
 
             <div className="pt-3 border-t border-slate-200">
               <h3 className="text-xs font-semibold text-slate-800">
