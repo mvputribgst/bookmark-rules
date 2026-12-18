@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -21,8 +21,12 @@ import {
   type RuleValidationReport,
 } from '../engine/ruleValidator';
 import type { RuleMatchType, SortRule } from '../types/bookmark';
+import { paginateItems } from '../utils/pagination';
 import { FolderAnalyzerPanel } from './FolderAnalyzerPanel';
+import { PaginationBar } from './PaginationBar';
 import { RuleConflictGraph } from './RuleConflictGraph';
+
+const RULES_PAGE_SIZE_OPTIONS = [5, 10, 25, 50] as const;
 
 interface RulesViewProps {
   rules: SortRule[];
@@ -88,10 +92,34 @@ export function RulesView({
   const [testTitle, setTestTitle] = useState('Pull Request Fitur Baru');
   const [testTag, setTestTag] = useState('');
 
+  // Pagination for rules list
+  const [rulesPage, setRulesPage] = useState(1);
+  const [rulesPageSize, setRulesPageSize] = useState<number>(10);
+  const rulesTopRef = useRef<HTMLElement | null>(null);
+
   const orderedRules = useMemo(
     () => [...rules].sort((a, b) => a.priority - b.priority),
     [rules],
   );
+
+  const rulesPagination = useMemo(
+    () => paginateItems(orderedRules, rulesPage, rulesPageSize),
+    [orderedRules, rulesPage, rulesPageSize],
+  );
+
+  const handleMovePriorityWithPageFollow = (
+    ruleId: string,
+    globalIndex: number,
+    direction: 'up' | 'down',
+  ) => {
+    const targetGlobalIndex = direction === 'up' ? globalIndex - 1 : globalIndex + 1;
+    if (targetGlobalIndex < 0 || targetGlobalIndex >= orderedRules.length) return;
+    onMovePriority(ruleId, direction);
+    const targetPage = Math.floor(targetGlobalIndex / rulesPageSize) + 1;
+    if (targetPage !== rulesPagination.currentPage) {
+      setRulesPage(targetPage);
+    }
+  };
 
   // Live automatic validation for the rule currently being typed
   const parsedDraftMatchTags = useMemo(
@@ -455,7 +483,10 @@ export function RulesView({
       )}
 
       {/* Rules Priority Table */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section
+        ref={rulesTopRef}
+        className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+      >
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Daftar Aturan Sortir</h2>
@@ -474,38 +505,41 @@ export function RulesView({
             Belum ada aturan sortir. Buat aturan pertama Anda di formulir bawah.
           </div>
         ) : (
-          <div className="divide-y divide-slate-200">
-            {orderedRules.map((rule, index) => {
-              const conditions: string[] = [];
-              if (rule.domainPattern) conditions.push(`Domain: ${rule.domainPattern}`);
-              if (rule.pathPattern)
-                conditions.push(`Path (${rule.pathMatchType}): ${rule.pathPattern}`);
-              if (rule.titleKeyword) conditions.push(`Judul: ${rule.titleKeyword}`);
-              if (rule.matchTags.length > 0)
-                conditions.push(`Tag: ${rule.matchTags.map((t) => `#${t}`).join(', ')}`);
-              if (rule.matchCategory) conditions.push(`Kategori: ${rule.matchCategory}`);
+          <>
+            <div className="divide-y divide-slate-200">
+              {rulesPagination.items.map((rule, localIndex) => {
+                const globalIndex =
+                  (rulesPagination.currentPage - 1) * rulesPagination.pageSize + localIndex;
+                const conditions: string[] = [];
+                if (rule.domainPattern) conditions.push(`Domain: ${rule.domainPattern}`);
+                if (rule.pathPattern)
+                  conditions.push(`Path (${rule.pathMatchType}): ${rule.pathPattern}`);
+                if (rule.titleKeyword) conditions.push(`Judul: ${rule.titleKeyword}`);
+                if (rule.matchTags.length > 0)
+                  conditions.push(`Tag: ${rule.matchTags.map((t) => `#${t}`).join(', ')}`);
+                if (rule.matchCategory) conditions.push(`Kategori: ${rule.matchCategory}`);
 
-              const ruleIssues = validationReport.issuesByRuleId[rule.id] ?? [];
-              const hasError = ruleIssues.some((i) => i.severity === 'error');
-              const hasConflict = ruleIssues.some((i) => i.severity === 'conflict');
+                const ruleIssues = validationReport.issuesByRuleId[rule.id] ?? [];
+                const hasError = ruleIssues.some((i) => i.severity === 'error');
+                const hasConflict = ruleIssues.some((i) => i.severity === 'conflict');
 
-              return (
-                <div
-                  key={rule.id}
-                  className={`px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-                    hasError
-                      ? 'border-l-2 border-l-red-500 bg-red-50/20'
-                      : hasConflict
-                        ? 'border-l-2 border-l-amber-500 bg-amber-50/20'
-                        : rule.enabled
-                          ? 'bg-white'
-                          : 'bg-slate-50/70 opacity-75'
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <span className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-slate-400 w-6 shrink-0">
-                      #{index + 1}
-                    </span>
+                return (
+                  <div
+                    key={rule.id}
+                    className={`px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                      hasError
+                        ? 'border-l-2 border-l-red-500 bg-red-50/20'
+                        : hasConflict
+                          ? 'border-l-2 border-l-amber-500 bg-amber-50/20'
+                          : rule.enabled
+                            ? 'bg-white'
+                            : 'bg-slate-50/70 opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <span className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-slate-400 w-7 shrink-0">
+                        #{globalIndex + 1}
+                      </span>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <h3 className="text-sm font-semibold text-slate-900 truncate">
@@ -569,37 +603,54 @@ export function RulesView({
                       />
                       <span>Aktif</span>
                     </label>
-                    <button
-                      type="button"
-                      disabled={index === 0}
-                      onClick={() => onMovePriority(rule.id, 'up')}
-                      aria-label={`Naikkan prioritas ${rule.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={index === orderedRules.length - 1}
-                      onClick={() => onMovePriority(rule.id, 'down')}
-                      aria-label={`Turunkan prioritas ${rule.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRule(rule.id)}
-                      aria-label={`Hapus aturan ${rule.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                      <button
+                        type="button"
+                        disabled={globalIndex === 0}
+                        onClick={() => handleMovePriorityWithPageFollow(rule.id, globalIndex, 'up')}
+                        aria-label={`Naikkan prioritas ${rule.name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={globalIndex === orderedRules.length - 1}
+                        onClick={() =>
+                          handleMovePriorityWithPageFollow(rule.id, globalIndex, 'down')
+                        }
+                        aria-label={`Turunkan prioritas ${rule.name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteRule(rule.id)}
+                        aria-label={`Hapus aturan ${rule.name}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+            <PaginationBar
+              pagination={rulesPagination}
+              itemLabel="aturan"
+              ariaLabel="Paginasi daftar aturan sortir"
+              onPageChange={(nextPage) => {
+                setRulesPage(nextPage);
+                rulesTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              }}
+              pageSizeOptions={RULES_PAGE_SIZE_OPTIONS}
+              onPageSizeChange={(nextSize) => {
+                setRulesPageSize(nextSize);
+                setRulesPage(1);
+              }}
+            />
+          </>
         )}
       </section>
 

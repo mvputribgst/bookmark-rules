@@ -86,7 +86,20 @@ export function createOptionsHtml(): string {
               </div>
               <span id="rulesCountLabel" class="mono muted">0 aturan</span>
             </div>
+            <div id="rulesMetaBar" class="meta-strip" hidden>
+              <span id="rulesRangeText" class="mono muted"></span>
+              <label class="inline-check">
+                <span class="muted">Per halaman:</span>
+                <select id="rulesPageSizeSelect" class="compact-select" aria-label="Jumlah aturan per halaman">
+                  <option value="5">5 aturan</option>
+                  <option value="10" selected>10 aturan</option>
+                  <option value="25">25 aturan</option>
+                  <option value="50">50 aturan</option>
+                </select>
+              </label>
+            </div>
             <div id="rulesList" class="divide-list"></div>
+            <nav id="rulesPagination" class="pagination-bar" aria-label="Paginasi daftar aturan sortir" hidden></nav>
           </div>
 
           <div class="grid-two">
@@ -254,6 +267,17 @@ export function createOptionsHtml(): string {
             </div>
           </div>
 
+          <div id="analyzerMetaBar" class="card meta-strip" hidden>
+            <span id="analyzerRangeText" class="mono muted"></span>
+            <label class="inline-check">
+              <span class="muted">Per halaman:</span>
+              <select id="analyzerPageSizeSelect" class="compact-select" aria-label="Jumlah usulan per halaman">
+                <option value="5">5 usulan</option>
+                <option value="10" selected>10 usulan</option>
+                <option value="25">25 usulan</option>
+              </select>
+            </label>
+          </div>
           <div id="analyzerProposalsList" class="stack"></div>
           <nav id="analyzerPagination" class="pagination-bar" aria-label="Paginasi usulan folder alami" hidden></nav>
         </section>
@@ -268,7 +292,20 @@ export function createOptionsHtml(): string {
               </div>
               <input type="search" id="bookmarkSearchInput" class="search-input" placeholder="Cari judul atau URL..." />
             </div>
+            <div id="bookmarksMetaBar" class="meta-strip" hidden>
+              <span id="bookmarksRangeText" class="mono muted"></span>
+              <label class="inline-check">
+                <span class="muted">Per halaman:</span>
+                <select id="bookmarksPageSizeSelect" class="compact-select" aria-label="Jumlah bookmark per halaman">
+                  <option value="10">10 bookmark</option>
+                  <option value="25" selected>25 bookmark</option>
+                  <option value="50">50 bookmark</option>
+                  <option value="100">100 bookmark</option>
+                </select>
+              </label>
+            </div>
             <div id="bookmarksList" class="divide-list"></div>
+            <nav id="bookmarksPagination" class="pagination-bar" aria-label="Paginasi daftar bookmark" hidden></nav>
           </div>
         </section>
 
@@ -406,6 +443,7 @@ export function createOptionsHtml(): string {
           <button type="button" id="closeModalBtn" class="btn btn-secondary">Tutup</button>
         </div>
         <div id="modalMoveList" class="divide-list modal-scroll"></div>
+        <nav id="modalMovePagination" class="pagination-bar" aria-label="Paginasi pratinjau pemindahan bookmark" hidden></nav>
         <div class="modal-footer">
           <button type="button" id="cancelModalBtn" class="btn btn-secondary">Batal</button>
           <button type="button" id="confirmSortBtn" class="btn btn-primary">Terapkan Perubahan</button>
@@ -846,11 +884,17 @@ const state = {
   folders: [],
   folderMap: new Map(),
   pendingMoves: [],
+  rulesPage: 1,
+  rulesPageSize: 10,
+  bookmarksPage: 1,
+  bookmarksPageSize: 25,
+  modalMovePage: 1,
+  modalMovePageSize: 15,
   dupFilter: 'all',
   dupPage: 1,
   dupPageSize: 10,
   analyzerPage: 1,
-  analyzerPageSize: 8,
+  analyzerPageSize: 10,
   analyzerOverrides: {},
   cleanProposals: [],
 };
@@ -881,10 +925,17 @@ const el = {
   analyzerFoldersCount: document.getElementById('analyzerFoldersCount'),
   analyzerCoveredCount: document.getElementById('analyzerCoveredCount'),
   analyzerProposalsCount: document.getElementById('analyzerProposalsCount'),
+  analyzerMetaBar: document.getElementById('analyzerMetaBar'),
+  analyzerRangeText: document.getElementById('analyzerRangeText'),
+  analyzerPageSizeSelect: document.getElementById('analyzerPageSizeSelect'),
   analyzerProposalsList: document.getElementById('analyzerProposalsList'),
   analyzerPagination: document.getElementById('analyzerPagination'),
   rulesCountLabel: document.getElementById('rulesCountLabel'),
+  rulesMetaBar: document.getElementById('rulesMetaBar'),
+  rulesRangeText: document.getElementById('rulesRangeText'),
+  rulesPageSizeSelect: document.getElementById('rulesPageSizeSelect'),
   rulesList: document.getElementById('rulesList'),
+  rulesPagination: document.getElementById('rulesPagination'),
   ruleForm: document.getElementById('ruleForm'),
   ruleFormHeading: document.getElementById('ruleFormHeading'),
   editRuleId: document.getElementById('editRuleId'),
@@ -912,7 +963,11 @@ const el = {
   addTagForm: document.getElementById('addTagForm'),
   newTagInput: document.getElementById('newTagInput'),
   bookmarkSearchInput: document.getElementById('bookmarkSearchInput'),
+  bookmarksMetaBar: document.getElementById('bookmarksMetaBar'),
+  bookmarksRangeText: document.getElementById('bookmarksRangeText'),
+  bookmarksPageSizeSelect: document.getElementById('bookmarksPageSizeSelect'),
   bookmarksList: document.getElementById('bookmarksList'),
+  bookmarksPagination: document.getElementById('bookmarksPagination'),
   rescanDuplicatesBtn: document.getElementById('rescanDuplicatesBtn'),
   dupFilterButtons: Array.from(document.querySelectorAll('[data-dup-filter]')),
   dupFilterAll: document.getElementById('dupFilterAll'),
@@ -940,6 +995,7 @@ const el = {
   previewModal: document.getElementById('previewModal'),
   modalSummary: document.getElementById('modalSummary'),
   modalMoveList: document.getElementById('modalMoveList'),
+  modalMovePagination: document.getElementById('modalMovePagination'),
   closeModalBtn: document.getElementById('closeModalBtn'),
   cancelModalBtn: document.getElementById('cancelModalBtn'),
   confirmSortBtn: document.getElementById('confirmSortBtn'),
@@ -1244,9 +1300,12 @@ function renderRules() {
 
   const activeCount = ordered.filter((r) => r.enabled).length;
   el.rulesCountLabel.textContent = activeCount + ' aktif / ' + ordered.length + ' total';
+  el.rulesPageSizeSelect.value = String(state.rulesPageSize);
   el.rulesList.replaceChildren();
 
   if (ordered.length === 0) {
+    el.rulesMetaBar.hidden = true;
+    el.rulesPagination.hidden = true;
     const empty = document.createElement('p');
     empty.className = 'empty-state';
     empty.textContent = 'Belum ada aturan sortir. Tambahkan aturan pertama Anda di formulir bawah.';
@@ -1256,7 +1315,14 @@ function renderRules() {
     return;
   }
 
-  ordered.forEach((rule, index) => {
+  const page = paginateList(ordered, state.rulesPage, state.rulesPageSize);
+  state.rulesPage = page.currentPage;
+  el.rulesMetaBar.hidden = false;
+  el.rulesRangeText.textContent =
+    'Menampilkan ' + page.startIndex + '–' + page.endIndex + ' dari ' + page.totalItems + ' aturan';
+
+  page.items.forEach((rule, localIndex) => {
+    const globalIndex = (page.currentPage - 1) * page.pageSize + localIndex;
     const ruleIssues = report.issuesByRuleId[rule.id] || [];
     const hasErr = ruleIssues.some((i) => i.severity === 'error');
     const hasConflict = ruleIssues.some((i) => i.severity === 'conflict');
@@ -1272,7 +1338,7 @@ function renderRules() {
     const title = document.createElement('div');
     title.className = 'row-title';
     title.textContent =
-      '#' + (index + 1) + '  ' + rule.name +
+      '#' + (globalIndex + 1) + '  ' + rule.name +
       (rule.enabled ? '' : ' (Nonaktif)') +
       (hasErr ? ' · Perlu Perbaikan' : hasConflict ? ' · Konflik Terdeteksi' : '');
     main.appendChild(title);
@@ -1343,7 +1409,7 @@ function renderRules() {
     upBtn.type = 'button';
     upBtn.className = 'btn btn-secondary btn-sm';
     upBtn.textContent = 'Naik';
-    upBtn.disabled = index === 0;
+    upBtn.disabled = globalIndex === 0;
     upBtn.addEventListener('click', () => moveRulePriority(rule.id, -1));
     actions.appendChild(upBtn);
 
@@ -1351,7 +1417,7 @@ function renderRules() {
     downBtn.type = 'button';
     downBtn.className = 'btn btn-secondary btn-sm';
     downBtn.textContent = 'Turun';
-    downBtn.disabled = index === ordered.length - 1;
+    downBtn.disabled = globalIndex === ordered.length - 1;
     downBtn.addEventListener('click', () => moveRulePriority(rule.id, 1));
     actions.appendChild(downBtn);
 
@@ -1370,6 +1436,12 @@ function renderRules() {
 
     row.append(main, actions);
     el.rulesList.appendChild(row);
+  });
+
+  renderPaginationNav(el.rulesPagination, page, 'aturan', (nextPage) => {
+    state.rulesPage = nextPage;
+    renderRules();
+    el.rulesMetaBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
 
   renderLiveTester();
@@ -1410,6 +1482,7 @@ async function moveRulePriority(ruleId, delta) {
   if (idx < 0 || swapIdx < 0 || swapIdx >= ordered.length) return;
   [ordered[idx], ordered[swapIdx]] = [ordered[swapIdx], ordered[idx]];
   state.rules = ordered.map((r, i) => ({ ...r, priority: i + 1 }));
+  state.rulesPage = Math.floor(swapIdx / state.rulesPageSize) + 1;
   await persistAll();
   renderRules();
 }
@@ -1454,8 +1527,11 @@ function renderBookmarks() {
     );
   });
 
+  el.bookmarksPageSizeSelect.value = String(state.bookmarksPageSize);
   el.bookmarksList.replaceChildren();
   if (filtered.length === 0) {
+    el.bookmarksMetaBar.hidden = true;
+    el.bookmarksPagination.hidden = true;
     const empty = document.createElement('p');
     empty.className = 'empty-state';
     empty.textContent = 'Tidak ada bookmark yang cocok.';
@@ -1463,7 +1539,13 @@ function renderBookmarks() {
     return;
   }
 
-  for (const bm of filtered.slice(0, 150)) {
+  const page = paginateList(filtered, state.bookmarksPage, state.bookmarksPageSize);
+  state.bookmarksPage = page.currentPage;
+  el.bookmarksMetaBar.hidden = false;
+  el.bookmarksRangeText.textContent =
+    'Menampilkan ' + page.startIndex + '–' + page.endIndex + ' dari ' + page.totalItems + ' bookmark';
+
+  for (const bm of page.items) {
     const row = document.createElement('div');
     row.className = 'list-row';
 
@@ -1525,6 +1607,12 @@ function renderBookmarks() {
     row.append(main, controls);
     el.bookmarksList.appendChild(row);
   }
+
+  renderPaginationNav(el.bookmarksPagination, page, 'bookmark', (nextPage) => {
+    state.bookmarksPage = nextPage;
+    renderBookmarks();
+    el.bookmarksMetaBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 
 function renderAliases() {
@@ -1690,8 +1778,10 @@ function renderAnalyzer() {
     el.promoteAllAnalyzerBtn.hidden = true;
   }
 
+  el.analyzerPageSizeSelect.value = String(state.analyzerPageSize);
   el.analyzerProposalsList.replaceChildren();
   if (analysis.proposals.length === 0) {
+    el.analyzerMetaBar.hidden = true;
     const card = document.createElement('div');
     card.className = 'card';
     const empty = document.createElement('p');
@@ -1706,6 +1796,9 @@ function renderAnalyzer() {
 
   const page = paginateList(analysis.proposals, state.analyzerPage, state.analyzerPageSize);
   state.analyzerPage = page.currentPage;
+  el.analyzerMetaBar.hidden = false;
+  el.analyzerRangeText.textContent =
+    'Menampilkan ' + page.startIndex + '–' + page.endIndex + ' dari ' + page.totalItems + ' usulan';
 
   for (const proposal of page.items) {
     const eff = getEffectiveProposal(proposal);
@@ -1800,14 +1893,11 @@ function renderAnalyzer() {
     el.analyzerProposalsList.appendChild(card);
   }
 
-  if (page.totalPages > 1) {
-    renderPaginationNav(el.analyzerPagination, page, 'usulan', (nextPage) => {
-      state.analyzerPage = nextPage;
-      renderAnalyzer();
-    });
-  } else {
-    el.analyzerPagination.hidden = true;
-  }
+  renderPaginationNav(el.analyzerPagination, page, 'usulan', (nextPage) => {
+    state.analyzerPage = nextPage;
+    renderAnalyzer();
+    el.analyzerMetaBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 
 function renderDuplicates() {
@@ -1982,9 +2072,65 @@ async function ensureFolderPath(folderPath) {
   return parentId;
 }
 
+function renderModalMovesPage() {
+  el.modalMoveList.replaceChildren();
+  if (state.pendingMoves.length === 0) {
+    el.modalSummary.textContent = 'Semua bookmark Anda sudah berada di folder yang sesuai aturan.';
+    const empty = document.createElement('p');
+    empty.className = 'empty-state';
+    empty.textContent = 'Tidak ada perubahan yang perlu diterapkan.';
+    el.modalMoveList.appendChild(empty);
+    el.modalMovePagination.hidden = true;
+    el.confirmSortBtn.disabled = true;
+    return;
+  }
+
+  const selectedCount = state.pendingMoves.filter((m) => m.selected).length;
+  el.modalSummary.textContent =
+    selectedCount + ' dari ' + state.pendingMoves.length +
+    ' bookmark dipilih untuk dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
+  el.confirmSortBtn.disabled = selectedCount === 0;
+
+  const page = paginateList(state.pendingMoves, state.modalMovePage, state.modalMovePageSize);
+  state.modalMovePage = page.currentPage;
+
+  for (const move of page.items) {
+    const itemLabel = document.createElement('label');
+    itemLabel.className = 'move-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = Boolean(move.selected);
+    cb.addEventListener('change', () => {
+      move.selected = cb.checked;
+      const nextSelected = state.pendingMoves.filter((m) => m.selected).length;
+      el.modalSummary.textContent =
+        nextSelected + ' dari ' + state.pendingMoves.length +
+        ' bookmark dipilih untuk dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
+      el.confirmSortBtn.disabled = nextSelected === 0;
+    });
+    const info = document.createElement('div');
+    const title = document.createElement('p');
+    title.className = 'row-title';
+    title.textContent = move.bm.title;
+    const route = document.createElement('p');
+    route.className = 'muted';
+    route.textContent = move.bm.folderPath + ' → ' + move.targetPath + ' · Aturan: ' + move.rule.name;
+    info.append(title, route);
+    itemLabel.append(cb, info);
+    el.modalMoveList.appendChild(itemLabel);
+  }
+
+  renderPaginationNav(el.modalMovePagination, page, 'pemindahan', (nextPage) => {
+    state.modalMovePage = nextPage;
+    renderModalMovesPage();
+    el.modalMoveList.scrollTop = 0;
+  });
+}
+
 async function openSortPreviewModal() {
   await loadBookmarksFromBrowser();
   state.pendingMoves = [];
+  state.modalMovePage = 1;
 
   for (const bm of state.bookmarks) {
     const matched = matchRule(bm, state.rules);
@@ -1994,40 +2140,7 @@ async function openSortPreviewModal() {
     state.pendingMoves.push({ bm, rule: matched, targetPath: normalizedTarget, selected: true });
   }
 
-  el.modalMoveList.replaceChildren();
-  if (state.pendingMoves.length === 0) {
-    el.modalSummary.textContent = 'Semua bookmark Anda sudah berada di folder yang sesuai aturan.';
-    const empty = document.createElement('p');
-    empty.className = 'empty-state';
-    empty.textContent = 'Tidak ada perubahan yang perlu diterapkan.';
-    el.modalMoveList.appendChild(empty);
-    el.confirmSortBtn.disabled = true;
-  } else {
-    el.modalSummary.textContent =
-      state.pendingMoves.length + ' bookmark akan dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
-    el.confirmSortBtn.disabled = false;
-    for (const move of state.pendingMoves) {
-      const itemLabel = document.createElement('label');
-      itemLabel.className = 'move-item';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = true;
-      cb.addEventListener('change', () => {
-        move.selected = cb.checked;
-      });
-      const info = document.createElement('div');
-      const title = document.createElement('p');
-      title.className = 'row-title';
-      title.textContent = move.bm.title;
-      const route = document.createElement('p');
-      route.className = 'muted';
-      route.textContent = move.bm.folderPath + ' → ' + move.targetPath + ' · Aturan: ' + move.rule.name;
-      info.append(title, route);
-      itemLabel.append(cb, info);
-      el.modalMoveList.appendChild(itemLabel);
-    }
-  }
-
+  renderModalMovesPage();
   el.previewModal.hidden = false;
 }
 
@@ -2166,7 +2279,28 @@ el.addTagForm.addEventListener('submit', async (e) => {
   renderCategorySelects();
 });
 
-el.bookmarkSearchInput.addEventListener('input', renderBookmarks);
+el.rulesPageSizeSelect.addEventListener('change', () => {
+  state.rulesPageSize = Number(el.rulesPageSizeSelect.value) || 10;
+  state.rulesPage = 1;
+  renderRules();
+});
+
+el.bookmarkSearchInput.addEventListener('input', () => {
+  state.bookmarksPage = 1;
+  renderBookmarks();
+});
+
+el.bookmarksPageSizeSelect.addEventListener('change', () => {
+  state.bookmarksPageSize = Number(el.bookmarksPageSizeSelect.value) || 25;
+  state.bookmarksPage = 1;
+  renderBookmarks();
+});
+
+el.analyzerPageSizeSelect.addEventListener('change', () => {
+  state.analyzerPageSize = Number(el.analyzerPageSizeSelect.value) || 10;
+  state.analyzerPage = 1;
+  renderAnalyzer();
+});
 
 el.openAnalyzerFromCalloutBtn.addEventListener('click', () => switchTab('analyzer'));
 el.promoteAllAnalyzerBtn.addEventListener('click', async () => {

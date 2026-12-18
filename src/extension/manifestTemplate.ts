@@ -2087,9 +2087,16 @@ runCheck('rules-engine.js mendukung paginasi aman untuk temuan duplikat & option
   assert.deepEqual(buildPageTokens(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
 
   const optionsHtml = fs.readFileSync(path.join(root, 'options.html'), 'utf8');
+  const optionsJs = fs.readFileSync(path.join(root, 'options.js'), 'utf8');
   assert.ok(optionsHtml.includes('id="panel-analyzer"'), 'Panel Analisis Folder Alami wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="rulesPagination"'), 'Kontrol paginasi aturan wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="analyzerPagination"'), 'Kontrol paginasi analisis folder wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="bookmarksPagination"'), 'Kontrol paginasi bookmark wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="bookmarksPageSizeSelect"'), 'Pemilih jumlah per halaman bookmark wajib ada di options.html');
   assert.ok(optionsHtml.includes('id="duplicatesPagination"'), 'Kontrol paginasi duplikat wajib ada di options.html');
   assert.ok(optionsHtml.includes('id="dupPageSizeSelect"'), 'Pemilih jumlah per halaman duplikat wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="modalMovePagination"'), 'Kontrol paginasi modal pratinjau sortir wajib ada di options.html');
+  assert.ok(!optionsJs.includes('.slice(0, 150)'), 'Daftar bookmark tidak boleh terpotong statis 150 item lagi');
 });
 
 console.log('\\nSemua ' + passed + ' pengujian mandiri ekstensi Chrome/Brave LULUS.');

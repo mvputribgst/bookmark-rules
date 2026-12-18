@@ -334,15 +334,21 @@ test('[Service Worker MV3] background.js: onInstalled non-destruktif, storageQue
   }
 });
 
-test('[Bundel Ekstensi MV3] options.html & rules-engine.js memuat Analisis Folder Alami dan Paginasi Duplikat', async () => {
+test('[Bundel Ekstensi MV3] options.html & rules-engine.js memuat Analisis Folder Alami dan Paginasi di seluruh panel daftar', async () => {
   const files = buildExtensionPackageFiles(MINIMAL_EXTENSION_DEFAULTS);
   const optionsHtml = String(files.find((f) => f.name === 'options.html')?.content ?? '');
   const optionsJs = String(files.find((f) => f.name === 'options.js')?.content ?? '');
   const rulesEngineJs = String(files.find((f) => f.name === 'rules-engine.js')?.content ?? '');
 
   assert.ok(optionsHtml.includes('id="panel-analyzer"'), 'Tab Analisis Folder Alami wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="rulesPagination"'), 'Navigasi paginasi aturan wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="analyzerPagination"'), 'Navigasi paginasi analisis folder wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="bookmarksPagination"'), 'Navigasi paginasi bookmark wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="bookmarksPageSizeSelect"'), 'Dropdown per halaman bookmark wajib ada di options.html');
   assert.ok(optionsHtml.includes('id="duplicatesPagination"'), 'Navigasi paginasi duplikat wajib ada di options.html');
   assert.ok(optionsHtml.includes('id="dupPageSizeSelect"'), 'Dropdown per halaman duplikat wajib ada di options.html');
+  assert.ok(optionsHtml.includes('id="modalMovePagination"'), 'Navigasi paginasi modal pratinjau sortir wajib ada di options.html');
+  assert.ok(!optionsJs.includes('.slice(0, 150)'), 'renderBookmarks tidak boleh memotong daftar secara statis di 150 item');
   assert.ok(optionsJs.includes('analyzeNaturalFolders'), 'options.js wajib memanggil analyzeNaturalFolders');
   assert.ok(optionsJs.includes('paginateList'), 'options.js wajib memakai paginateList untuk paginasi');
   assert.ok(rulesEngineJs.includes('export function analyzeNaturalFolders'), 'rules-engine.js wajib mengekspor analyzeNaturalFolders');

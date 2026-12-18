@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { Check, ChevronLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
+import { Check, Plus, Trash2 } from 'lucide-react';
 import { parseAndNormalizeUrl } from '../engine/urlNormalizer';
 import type {
   BookmarkFolder,
@@ -8,7 +8,8 @@ import type {
   DuplicateReason,
   ExtensionSettings,
 } from '../types/bookmark';
-import { buildPageNumbers, paginateItems } from '../utils/pagination';
+import { paginateItems } from '../utils/pagination';
+import { PaginationBar } from './PaginationBar';
 
 interface DuplicatesViewProps {
   groups: DuplicateGroup[];
@@ -61,11 +62,6 @@ export function DuplicatesView({
   const pagination = useMemo(
     () => paginateItems(filteredGroups, currentPage, pageSize),
     [filteredGroups, currentPage, pageSize],
-  );
-
-  const pageTokens = useMemo(
-    () => buildPageNumbers(pagination.currentPage, pagination.totalPages),
-    [pagination.currentPage, pagination.totalPages],
   );
 
   const handleSelectFilter = (nextFilter: FilterMode) => {
@@ -354,66 +350,13 @@ export function DuplicatesView({
             })
           )}
 
-          {filteredGroups.length > 0 && (
-            <nav
-              aria-label="Paginasi temuan duplikat"
-              className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <p className="text-xs font-mono tabular-nums text-slate-600">
-                Halaman <span className="font-semibold text-slate-900">{pagination.currentPage}</span>{' '}
-                dari <span className="font-semibold text-slate-900">{pagination.totalPages}</span>
-              </p>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={!pagination.hasPrev}
-                  onClick={() => handlePageChange(pagination.currentPage - 1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sebelumnya
-                </button>
-
-                {pageTokens.map((token, idx) =>
-                  token === 'ellipsis' ? (
-                    <span
-                      key={`ellipsis-${idx}`}
-                      className="px-2 py-1 text-xs text-slate-400 select-none"
-                      aria-hidden="true"
-                    >
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={token}
-                      type="button"
-                      onClick={() => handlePageChange(token)}
-                      aria-current={token === pagination.currentPage ? 'page' : undefined}
-                      aria-label={`Halaman ${token}`}
-                      className={`min-w-8 px-2.5 py-1.5 text-xs font-mono tabular-nums font-medium rounded-md border transition-colors ${
-                        token === pagination.currentPage
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {token}
-                    </button>
-                  ),
-                )}
-
-                <button
-                  type="button"
-                  disabled={!pagination.hasNext}
-                  onClick={() => handlePageChange(pagination.currentPage + 1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                >
-                  Berikutnya
-                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </nav>
-          )}
+          <PaginationBar
+            pagination={pagination}
+            itemLabel="grup duplikat"
+            ariaLabel="Paginasi temuan duplikat"
+            variant="card"
+            onPageChange={handlePageChange}
+          />
         </div>
 
         {/* Domain Migration Alias Panel */}

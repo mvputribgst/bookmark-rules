@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Folder, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { WeeklySortSummary } from '../engine/sortStats';
 import { parseAndNormalizeUrl } from '../engine/urlNormalizer';
@@ -9,7 +9,11 @@ import type {
   SortHistoryEntry,
   SortPlan,
 } from '../types/bookmark';
+import { paginateItems } from '../utils/pagination';
+import { PaginationBar } from './PaginationBar';
 import { WeeklyAutoSortChart } from './WeeklyAutoSortChart';
+
+const BOOKMARK_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
 interface BookmarksViewProps {
   bookmarks: BookmarkItem[];
@@ -45,6 +49,9 @@ export function BookmarksView({
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(10);
+  const tableTopRef = useRef<HTMLElement | null>(null);
 
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
   const pendingMoveMap = useMemo(
@@ -74,6 +81,36 @@ export function BookmarksView({
       );
     });
   }, [bookmarks, selectedFolderId, selectedCategory, searchQuery]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredBookmarks, currentPage, pageSize),
+    [filteredBookmarks, currentPage, pageSize],
+  );
+
+  const handleSelectFolder = (folderId: string) => {
+    setSelectedFolderId(folderId);
+    setCurrentPage(1);
+  };
+
+  const handleSelectCategory = (category: string) => {
+    setSelectedCategory(category);
+    setCurrentPage(1);
+  };
+
+  const handleSearchChange = (query: string) => {
+    setSearchQuery(query);
+    setCurrentPage(1);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    setCurrentPage(nextPage);
+    tableTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  const handlePageSizeChange = (nextSize: number) => {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+  };
 
   const inboxCount = folderCounts.get(settings.defaultInboxFolderId) ?? 0;
 
@@ -166,7 +203,7 @@ export function BookmarksView({
           <div className="p-2 space-y-0.5">
             <button
               type="button"
-              onClick={() => setSelectedFolderId('all')}
+              onClick={() => handleSelectFolder('all')}
               className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm transition-colors ${
                 selectedFolderId === 'all'
                   ? 'bg-blue-50 text-blue-700 font-medium'
@@ -185,7 +222,7 @@ export function BookmarksView({
                 <button
                   key={folder.id}
                   type="button"
-                  onClick={() => setSelectedFolderId(folder.id)}
+                  onClick={() => handleSelectFolder(folder.id)}
                   className={`w-full flex items-center justify-between gap-2 py-2 pr-3 rounded-md text-sm transition-colors ${
                     isChild ? 'pl-6' : 'pl-3'
                   } ${
@@ -212,6 +249,7 @@ export function BookmarksView({
 
         {/* Bookmark List Table */}
         <section
+          ref={tableTopRef}
           aria-label="Daftar bookmark"
           className="xl:col-span-9 bg-white border border-slate-200 rounded-lg overflow-hidden"
         >
@@ -228,7 +266,7 @@ export function BookmarksView({
                 id="bookmark-search"
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Cari judul, domain, path, atau tag..."
                 className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
@@ -241,7 +279,7 @@ export function BookmarksView({
               <select
                 id="category-filter"
                 value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
+                onChange={(e) => handleSelectCategory(e.target.value)}
                 className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="all">Semua Kategori</option>
@@ -269,6 +307,7 @@ export function BookmarksView({
                     setSearchQuery('');
                     setSelectedFolderId('all');
                     setSelectedCategory('all');
+                    setCurrentPage(1);
                   }}
                   className="mt-4 px-3.5 py-2 text-sm font-medium text-blue-700 bg-blue-50 rounded-md hover:bg-blue-100"
                 >
@@ -277,18 +316,19 @@ export function BookmarksView({
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full lg:table-fixed text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                    <th className="py-2.5 px-4 lg:w-[44%]">Bookmark &amp; Tautan</th>
-                    <th className="py-2.5 px-3 lg:w-[22%]">Folder Saat Ini</th>
-                    <th className="py-2.5 px-3 lg:w-[26%]">Status Aturan</th>
-                    <th className="py-2.5 px-3 lg:w-[8%] text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
-                  {filteredBookmarks.map((bm) => {
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full lg:table-fixed text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                      <th className="py-2.5 px-4 lg:w-[44%]">Bookmark &amp; Tautan</th>
+                      <th className="py-2.5 px-3 lg:w-[22%]">Folder Saat Ini</th>
+                      <th className="py-2.5 px-3 lg:w-[26%]">Status Aturan</th>
+                      <th className="py-2.5 px-3 lg:w-[8%] text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {pagination.items.map((bm) => {
                     const folder = folderMap.get(bm.folderId);
                     const pendingMove = pendingMoveMap.get(bm.id);
                     const parsed = parseAndNormalizeUrl(bm.url);
@@ -347,9 +387,18 @@ export function BookmarksView({
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
+                  </tbody>
+                </table>
+              </div>
+              <PaginationBar
+                pagination={pagination}
+                itemLabel="bookmark"
+                ariaLabel="Paginasi daftar bookmark"
+                onPageChange={handlePageChange}
+                pageSizeOptions={BOOKMARK_PAGE_SIZE_OPTIONS}
+                onPageSizeChange={handlePageSizeChange}
+              />
+            </>
           )}
         </section>
       </div>

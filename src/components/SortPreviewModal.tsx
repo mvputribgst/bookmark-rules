@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, FolderPlus, X } from 'lucide-react';
 import type { SortPlan } from '../types/bookmark';
+import { paginateItems } from '../utils/pagination';
+import { PaginationBar } from './PaginationBar';
+
+const MODAL_PAGE_SIZE_OPTIONS = [10, 15, 25, 50] as const;
 
 interface SortPreviewModalProps {
   open: boolean;
@@ -16,12 +20,21 @@ export function SortPreviewModal({
   onConfirmApply,
 }: SortPreviewModalProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(15);
+  const scrollListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
       setSelectedIds(new Set(plan.moves.map((m) => m.bookmarkId)));
+      setCurrentPage(1);
     }
   }, [open, plan]);
+
+  const pagination = useMemo(
+    () => paginateItems(plan.moves, currentPage, pageSize),
+    [plan.moves, currentPage, pageSize],
+  );
 
   if (!open) return null;
 
@@ -107,7 +120,7 @@ export function SortPreviewModal({
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
+        <div ref={scrollListRef} className="flex-1 overflow-y-auto divide-y divide-slate-200">
           {plan.moves.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <p className="text-sm font-medium text-slate-900">
@@ -119,7 +132,7 @@ export function SortPreviewModal({
               </p>
             </div>
           ) : (
-            plan.moves.map((move) => {
+            pagination.items.map((move) => {
               const checked = selectedIds.has(move.bookmarkId);
               return (
                 <label
@@ -169,6 +182,22 @@ export function SortPreviewModal({
             })
           )}
         </div>
+
+        <PaginationBar
+          pagination={pagination}
+          itemLabel="pemindahan"
+          ariaLabel="Paginasi pratinjau pemindahan bookmark"
+          compact
+          onPageChange={(nextPage) => {
+            setCurrentPage(nextPage);
+            scrollListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          pageSizeOptions={MODAL_PAGE_SIZE_OPTIONS}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setCurrentPage(1);
+          }}
+        />
 
         <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50">
           <button
