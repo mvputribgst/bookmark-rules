@@ -264,6 +264,10 @@ export function createOptionsHtml(): string {
                 <span class="muted">Usulan Aturan Baru</span>
                 <strong id="analyzerProposalsCount" class="kpi-value kpi-accent">0</strong>
               </div>
+              <div class="kpi-cell">
+                <span class="muted">Dilewati (Pola Lemah)</span>
+                <strong id="analyzerSkippedCount" class="kpi-value">0</strong>
+              </div>
             </div>
           </div>
 
@@ -671,11 +675,11 @@ input:focus, select:focus, textarea:focus {
 .callout-text { font-size: 13px; color: #334155; }
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
   padding: 14px 18px;
 }
-@media (max-width: 640px) { .kpi-grid { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .kpi-cell { display: flex; flex-direction: column; gap: 2px; }
 .kpi-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 20px; font-weight: 700; color: #0f172a; }
 .kpi-success { color: #059669; }
@@ -925,6 +929,7 @@ const el = {
   analyzerFoldersCount: document.getElementById('analyzerFoldersCount'),
   analyzerCoveredCount: document.getElementById('analyzerCoveredCount'),
   analyzerProposalsCount: document.getElementById('analyzerProposalsCount'),
+  analyzerSkippedCount: document.getElementById('analyzerSkippedCount'),
   analyzerMetaBar: document.getElementById('analyzerMetaBar'),
   analyzerRangeText: document.getElementById('analyzerRangeText'),
   analyzerPageSizeSelect: document.getElementById('analyzerPageSizeSelect'),
@@ -1768,6 +1773,7 @@ function renderAnalyzer() {
   el.analyzerFoldersCount.textContent = String(analysis.analyzedFolders);
   el.analyzerCoveredCount.textContent = String(analysis.alreadyCoveredFolders);
   el.analyzerProposalsCount.textContent = String(analysis.proposals.length);
+  el.analyzerSkippedCount.textContent = String(analysis.skippedLowSignalFolders || 0);
 
   const cleanProposals = analysis.proposals.filter((p) => p.conflictCount === 0);
   state.cleanProposals = cleanProposals;
@@ -1787,7 +1793,11 @@ function renderAnalyzer() {
     const empty = document.createElement('p');
     empty.className = 'empty-state';
     empty.textContent =
-      'Seluruh folder bookmark alami Anda sudah tercakup aturan resmi, atau belum ada folder kustom berisi minimal 2 bookmark.';
+      analysis.skippedLowSignalFolders > 0
+        ? 'Tidak ada pola folder alami yang cukup kuat & konsisten. ' +
+          analysis.skippedLowSignalFolders +
+          ' folder campuran sengaja dilewati agar tidak menghasilkan aturan mengada-ada.'
+        : 'Seluruh folder bookmark alami Anda sudah tercakup aturan resmi, atau belum ada folder kustom berisi minimal 2 bookmark.';
     card.appendChild(empty);
     el.analyzerProposalsList.appendChild(card);
     el.analyzerPagination.hidden = true;
@@ -1817,7 +1827,9 @@ function renderAnalyzer() {
     folderTitle.textContent = 'Folder Alami: ' + proposal.targetFolderPath;
     const conf = document.createElement('span');
     conf.className = 'proposal-conf';
-    conf.textContent = 'Keyakinan ' + proposal.confidence + '% (' + proposal.matchedCount + '/' + proposal.totalInFolder + ' bookmark)';
+    conf.textContent =
+      'Keyakinan ' + proposal.confidence + '% · Presisi ' + (proposal.precision ?? 100) +
+      '% (' + proposal.matchedCount + '/' + proposal.totalInFolder + ' bookmark)';
     const status = document.createElement('span');
     status.className = proposal.conflictCount === 0 ? 'proposal-clean' : 'proposal-warn';
     status.textContent = proposal.conflictCount === 0 ? 'Bebas Konflik' : proposal.conflictCount + ' Potensi Konflik';
@@ -1827,6 +1839,19 @@ function renderAnalyzer() {
     signalLine.className = 'muted';
     signalLine.textContent = 'Pola terdeteksi: ' + proposal.signals.join(' · ');
     info.append(metaRow, signalLine);
+
+    const extraCriteria = [];
+    if (Array.isArray(proposal.matchTags) && proposal.matchTags.length) {
+      extraCriteria.push('Cocokkan Tag: ' + proposal.matchTags.map((t) => '#' + t).join(', '));
+    }
+    if (proposal.matchCategory) extraCriteria.push('Cocokkan Kategori: ' + proposal.matchCategory);
+    if (proposal.titleKeyword) extraCriteria.push('Kata Kunci Judul: ' + proposal.titleKeyword);
+    if (extraCriteria.length) {
+      const extraLine = document.createElement('p');
+      extraLine.className = 'mono muted';
+      extraLine.textContent = extraCriteria.join(' · ');
+      info.appendChild(extraLine);
+    }
 
     const promoteBtn = document.createElement('button');
     promoteBtn.type = 'button';

@@ -125,6 +125,8 @@ export interface FolderRuleProposal {
   assignTags: string[];
   assignCategory: string;
   confidence: number; // 0 - 100
+  precision: number; // 0 - 100 cross-folder exclusivity precision
+  crossFolderMatchCount: number; // bookmarks in other organized folders matched by this rule
   matchedCount: number;
   totalInFolder: number;
   signals: string[];

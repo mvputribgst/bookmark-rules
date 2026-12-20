@@ -126,24 +126,32 @@ export function FolderAnalyzerPanel({
           </div>
         </div>
 
-        <div className="mt-4 pt-4 border-t border-slate-200 grid grid-cols-3 gap-6 max-w-xl">
-          <div>
-            <p className="text-xs text-slate-500">Folder Dianalisis</p>
-            <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-900">
-              {analysis.analyzedFolders}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">Sudah Tercakup Aturan</p>
-            <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-emerald-600">
-              {analysis.alreadyCoveredFolders}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-500">Usulan Aturan Baru</p>
-            <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-blue-600">
-              {analysis.proposals.length}
-            </p>
+        <div className="mt-4 pt-4 border-t border-slate-200">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 max-w-3xl">
+            <div>
+              <p className="text-xs text-slate-500">Folder Dianalisis</p>
+              <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-900">
+                {analysis.analyzedFolders}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Sudah Tercakup Aturan</p>
+              <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-emerald-600">
+                {analysis.alreadyCoveredFolders}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Usulan Aturan Baru</p>
+              <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-blue-600">
+                {analysis.proposals.length}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Dilewati (Pola Lemah)</p>
+              <p className="mt-0.5 font-mono text-xl font-semibold tabular-nums text-slate-600">
+                {analysis.skippedLowSignalFolders}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -162,11 +170,14 @@ export function FolderAnalyzerPanel({
         <section className="bg-white border border-slate-200 rounded-lg px-6 py-12 text-center space-y-2">
           <CheckCircle2 className="h-7 w-7 text-emerald-600 mx-auto" aria-hidden="true" />
           <h3 className="text-sm font-semibold text-slate-900">
-            Seluruh Folder Alami Sudah Tercakup Aturan Resmi
+            {analysis.skippedLowSignalFolders > 0
+              ? 'Tidak Ada Pola Folder Alami yang Cukup Kuat'
+              : 'Seluruh Folder Alami Sudah Tercakup Aturan Resmi'}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Tambahkan minimal 2 bookmark ke folder baru di luar Inbox untuk memunculkan rekomendasi
-            pola aturan otomatis.
+            {analysis.skippedLowSignalFolders > 0
+              ? `${analysis.skippedLowSignalFolders} folder campuran sengaja dilewati karena tidak memiliki pola domain, path, tag, atau kategori berulang yang konsisten dan eksklusif.`
+              : 'Tambahkan minimal 2 bookmark berpola konsisten ke folder baru di luar Inbox untuk memunculkan rekomendasi aturan otomatis.'}
           </p>
         </section>
       ) : (
@@ -188,8 +199,8 @@ export function FolderAnalyzerPanel({
                         ·
                       </span>
                       <span className="font-mono tabular-nums font-semibold text-blue-700">
-                        Keyakinan {proposal.confidence}% ({proposal.matchedCount}/
-                        {proposal.totalInFolder} bookmark)
+                        Keyakinan {proposal.confidence}% · Presisi {proposal.precision}% (
+                        {proposal.matchedCount}/{proposal.totalInFolder} bookmark)
                       </span>
                       <span className="text-slate-300" aria-hidden="true">
                         ·
@@ -209,6 +220,25 @@ export function FolderAnalyzerPanel({
                     <p className="text-xs text-slate-600">
                       Pola terdeteksi: {proposal.signals.join(' · ')}
                     </p>
+                    {(proposal.matchTags.length > 0 ||
+                      proposal.matchCategory ||
+                      proposal.titleKeyword) && (
+                      <p className="font-mono text-[11px] text-slate-600">
+                        {[
+                          proposal.matchTags.length > 0
+                            ? `Cocokkan Tag: ${proposal.matchTags.map((t) => `#${t}`).join(', ')}`
+                            : '',
+                          proposal.matchCategory
+                            ? `Cocokkan Kategori: ${proposal.matchCategory}`
+                            : '',
+                          proposal.titleKeyword
+                            ? `Kata Kunci Judul: ${proposal.titleKeyword}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
 
                   <button

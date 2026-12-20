@@ -312,8 +312,8 @@ export const SEED_BOOKMARKS: BookmarkItem[] = [
   },
   {
     id: 'bm-18',
-    title: 'Vercel Edge Caching & Deployment Guide',
-    url: 'https://vercel.com/guides/nextjs-edge-caching',
+    title: 'Cloudflare Zero Trust Tunnel Architecture',
+    url: 'https://blog.cloudflare.com/zero-trust-tunnel-architecture',
     folderId: 'folder-cloud',
     tags: [],
     category: '',
@@ -330,8 +330,8 @@ export const SEED_BOOKMARKS: BookmarkItem[] = [
   },
   {
     id: 'bm-20',
-    title: 'Supabase Row Level Security Policies Guide',
-    url: 'https://supabase.com/guides/auth/row-level-security',
+    title: 'Cloudflare Dashboard — DNS & Edge Rules',
+    url: 'https://dash.cloudflare.com/accounts/dns-edge-rules',
     folderId: 'folder-cloud',
     tags: [],
     category: '',

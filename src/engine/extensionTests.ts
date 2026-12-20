@@ -391,7 +391,7 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
   {
     id: 'natural-folder-analyzer-proposals',
     suite: 'Mesin Aturan Sortir',
-    name: 'Analisis folder alami mendeteksi pola folder user dan mengusulkan aturan resmi bebas konflik',
+    name: 'Analisis folder alami mendeteksi pola folder user berpresisi tinggi & bebas konflik',
     run: () => {
       const result = analyzeNaturalFolders({
         folders: SEED_FOLDERS,
@@ -403,10 +403,50 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       const learning = result.proposals.find((p) => p.folderId === 'folder-learning');
       assertCond(Boolean(learning), 'Folder Belajar & Video harus diusulkan');
       assertCond(
-        learning!.domainPattern.includes('youtube.com'),
-        'Usulan Belajar & Video harus mendeteksi domain youtube.com',
+        learning!.domainPattern.includes('youtube.com') && learning!.precision === 100,
+        'Usulan Belajar & Video harus mendeteksi domain youtube.com dengan presisi 100%',
       );
       assertCond(learning!.conflictCount === 0, 'Usulan folder baru harus bebas konflik');
+      const cloud = result.proposals.find((p) => p.folderId === 'folder-cloud');
+      assertCond(
+        cloud?.domainPattern === '*.cloudflare.com' && cloud.precision === 100,
+        'Folder Cloud & Infrastruktur harus mendeteksi *.cloudflare.com dengan presisi 100%',
+      );
+    },
+  },
+  {
+    id: 'natural-folder-analyzer-strict-filter',
+    suite: 'Mesin Aturan Sortir',
+    name: 'Analisis folder alami menolak folder acak, wildcard multi-penyewa, dan aturan yang membajak folder lain',
+    run: () => {
+      const result = analyzeNaturalFolders({
+        folders: [
+          { id: 'inbox', name: 'Inbox', parentId: null, path: 'Inbox' },
+          { id: 'f-mix', name: 'Acak', parentId: null, path: 'Acak' },
+          { id: 'f-mt', name: 'Halaman Pages', parentId: null, path: 'Halaman Pages' },
+          { id: 'f-org', name: 'Repo Tim', parentId: null, path: 'Repo Tim' },
+          { id: 'f-other', name: 'Repo Lain', parentId: null, path: 'Repo Lain' },
+        ],
+        bookmarks: [
+          { id: 'x1', title: 'A', url: 'https://vercel.com/a', folderId: 'f-mix', tags: [], category: '', dateAdded: 1 },
+          { id: 'x2', title: 'B', url: 'https://kompas.com/b', folderId: 'f-mix', tags: [], category: '', dateAdded: 2 },
+          { id: 'x3', title: 'C', url: 'https://supabase.com/c', folderId: 'f-mix', tags: [], category: '', dateAdded: 3 },
+          { id: 'm1', title: 'P1', url: 'https://alice.github.io/a', folderId: 'f-mt', tags: [], category: '', dateAdded: 4 },
+          { id: 'm2', title: 'P2', url: 'https://bob.github.io/b', folderId: 'f-mt', tags: [], category: '', dateAdded: 5 },
+          { id: 'o1', title: 'Org 1', url: 'https://github.com/my-team/api', folderId: 'f-org', tags: [], category: '', dateAdded: 6 },
+          { id: 'o2', title: 'Org 2', url: 'https://github.com/my-team/web', folderId: 'f-org', tags: [], category: '', dateAdded: 7 },
+          { id: 'r1', title: 'OSS 1', url: 'https://github.com/vitejs/vite', folderId: 'f-other', tags: [], category: '', dateAdded: 8 },
+          { id: 'r2', title: 'OSS 2', url: 'https://github.com/facebook/react', folderId: 'f-other', tags: [], category: '', dateAdded: 9 },
+        ],
+        existingRules: [],
+        inboxFolderId: 'inbox',
+      });
+      assertCond(result.proposals.length === 1, `Harusnya hanya 1 usulan presisi tinggi, dapat ${result.proposals.length}`);
+      assertCond(result.skippedLowSignalFolders === 3, `Harusnya 3 folder dilewati, dapat ${result.skippedLowSignalFolders}`);
+      assertCond(
+        result.proposals[0].folderId === 'f-org' && result.proposals[0].pathPattern === '/my-team',
+        'Repo Tim harus menyempitkan github.com ke /my-team agar tidak membajak Repo Lain',
+      );
     },
   },
   {
