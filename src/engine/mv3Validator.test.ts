@@ -355,4 +355,308 @@ test('[Bundel Ekstensi MV3] options.html & rules-engine.js memuat Analisis Folde
   assert.ok(rulesEngineJs.includes('export function paginateList'), 'rules-engine.js wajib mengekspor paginateList');
 });
 
+test('[Stabilitas Ekstensi MV3] background.js: jeda impor HTML, lewati bookmark managed, batch APPLY_SORT_MOVES anti-duplikat folder & GC metadata yatim', async () => {
+  const files = buildExtensionPackageFiles(MINIMAL_EXTENSION_DEFAULTS);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bookmark-rules-stability-'));
+
+  try {
+    for (const file of files) {
+      const target = path.join(tempDir, file.name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file.content);
+    }
+
+    const storageState: Record<string, unknown> = {
+      bookmark_rules_list: [
+        {
+          id: 'r-gh',
+          name: 'GitHub Dev',
+          enabled: true,
+          priority: 1,
+          domainPattern: 'github.com',
+          pathPattern: '',
+          pathMatchType: 'contains',
+          titleKeyword: '',
+          matchTags: [],
+          matchCategory: '',
+          targetFolderPath: 'Kerja / Riset / 2026',
+          assignTags: ['dev'],
+          assignCategory: 'Kerja',
+        },
+      ],
+      bookmark_rules_settings: { autoSortOnCreate: true, confirmBeforeManualSort: true },
+      bookmark_rules_metadata: {
+        'live-1': { tags: ['lama'], category: '' },
+        'orphan-999': { tags: ['yatim'], category: 'Lama' },
+      },
+      bookmark_rules_tags: ['lama'],
+    };
+
+    interface MockNode {
+      id: string;
+      parentId?: string;
+      title: string;
+      url?: string;
+      unmodifiable?: string;
+      children?: MockNode[];
+    }
+
+    let nextFolderNum = 100;
+    const nodesById = new Map<string, MockNode>();
+    const rootTree: MockNode = {
+      id: '0',
+      title: '',
+      children: [
+        {
+          id: '1',
+          parentId: '0',
+          title: 'Bookmarks Bar',
+          children: [
+            { id: 'live-1', parentId: '1', title: 'Repo 1', url: 'https://github.com/org/repo-1' },
+            { id: 'live-2', parentId: '1', title: 'Repo 2', url: 'https://github.com/org/repo-2' },
+            {
+              id: 'managed-1',
+              parentId: '1',
+              title: 'Kebijakan Perusahaan',
+              url: 'https://github.com/corp/policy',
+              unmodifiable: 'managed',
+            },
+          ],
+        },
+      ],
+    };
+
+    const indexTree = (node: MockNode) => {
+      nodesById.set(node.id, node);
+      if (node.children) {
+        for (const c of node.children) indexTree(c);
+      }
+    };
+    indexTree(rootTree);
+
+    const movedEvents: Array<{ id: string; parentId: string }> = [];
+    const createdFolders: Array<{ id: string; parentId: string; title: string }> = [];
+
+    const listeners = {
+      onInstalled: [] as Array<() => void>,
+      onStartup: [] as Array<() => void>,
+      onImportBegan: [] as Array<() => void>,
+      onImportEnded: [] as Array<() => void>,
+      onCreated: [] as Array<(id: string, bm: MockNode) => Promise<void>>,
+      onRemoved: [] as Array<(id: string, info: unknown) => Promise<void>>,
+      onMessage: [] as Array<
+        (msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean
+      >,
+    };
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    const mockChrome = {
+      storage: {
+        local: {
+          async get(keys: string[]) {
+            await delay(1);
+            const out: Record<string, unknown> = {};
+            for (const k of keys) {
+              if (k in storageState) out[k] = structuredClone(storageState[k]);
+            }
+            return out;
+          },
+          async set(obj: Record<string, unknown>) {
+            await delay(1);
+            for (const [k, v] of Object.entries(obj)) {
+              storageState[k] = structuredClone(v);
+            }
+          },
+        },
+      },
+      runtime: {
+        onInstalled: { addListener: (fn: () => void) => listeners.onInstalled.push(fn) },
+        onStartup: { addListener: (fn: () => void) => listeners.onStartup.push(fn) },
+        onMessage: {
+          addListener: (
+            fn: (msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean,
+          ) => listeners.onMessage.push(fn),
+        },
+      },
+      bookmarks: {
+        onImportBegan: { addListener: (fn: () => void) => listeners.onImportBegan.push(fn) },
+        onImportEnded: { addListener: (fn: () => void) => listeners.onImportEnded.push(fn) },
+        onCreated: {
+          addListener: (fn: (id: string, bm: MockNode) => Promise<void>) => listeners.onCreated.push(fn),
+        },
+        onRemoved: {
+          addListener: (fn: (id: string, info: unknown) => Promise<void>) => listeners.onRemoved.push(fn),
+        },
+        async getTree() {
+          return [structuredClone(rootTree)];
+        },
+        async get(id: string) {
+          const n = nodesById.get(id);
+          if (!n) throw new Error('Not found');
+          return [structuredClone(n)];
+        },
+        async getChildren(parentId: string) {
+          await delay(2);
+          const parent = nodesById.get(parentId);
+          return (parent?.children || []).map((c) => structuredClone(c));
+        },
+        async create(payload: { parentId: string; title: string; url?: string }) {
+          await delay(3);
+          const id = `f-${nextFolderNum++}`;
+          const node: MockNode = {
+            id,
+            parentId: payload.parentId,
+            title: payload.title,
+            ...(payload.url ? { url: payload.url } : { children: [] }),
+          };
+          const parent = nodesById.get(payload.parentId);
+          if (parent) {
+            parent.children = parent.children || [];
+            parent.children.push(node);
+          }
+          nodesById.set(id, node);
+          if (!payload.url) {
+            createdFolders.push({ id, parentId: payload.parentId, title: payload.title });
+          }
+          return structuredClone(node);
+        },
+        async move(id: string, dest: { parentId: string }) {
+          const node = nodesById.get(id);
+          if (!node) throw new Error('Not found');
+          if (node.unmodifiable) throw new Error('Cannot modify managed bookmark');
+          const oldParent = node.parentId ? nodesById.get(node.parentId) : null;
+          if (oldParent?.children) {
+            oldParent.children = oldParent.children.filter((c) => c.id !== id);
+          }
+          node.parentId = dest.parentId;
+          const newParent = nodesById.get(dest.parentId);
+          if (newParent) {
+            newParent.children = newParent.children || [];
+            newParent.children.push(node);
+          }
+          movedEvents.push({ id, parentId: dest.parentId });
+          return structuredClone(node);
+        },
+        async update() {
+          return {};
+        },
+      },
+    };
+
+    const sendMessage = (msg: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        for (const fn of listeners.onMessage) {
+          const handled = fn(msg, {}, (res) => resolve(res as Record<string, unknown>));
+          if (handled) return;
+        }
+        resolve({ ok: false, error: 'unhandled' });
+      });
+
+    const prevChrome = (globalThis as Record<string, unknown>).chrome;
+    (globalThis as Record<string, unknown>).chrome = mockChrome;
+
+    try {
+      await import(`${pathToFileURL(path.join(tempDir, 'background.js')).href}?v=stability`);
+
+      // 1. onImportBegan menjeda auto-sort agar impor HTML massal tidak merusak folder
+      assert.equal(listeners.onImportBegan.length, 1);
+      assert.equal(listeners.onImportEnded.length, 1);
+      listeners.onImportBegan[0]();
+      await listeners.onCreated[0]('imp-1', {
+        id: 'imp-1',
+        parentId: '1',
+        title: 'Imported GitHub',
+        url: 'https://github.com/imported/repo',
+      });
+      assert.equal(movedEvents.length, 0, 'Auto-sort wajib jeda selama onImportBegan aktif');
+      listeners.onImportEnded[0]();
+
+      // 2. Bookmark unmodifiable (enterprise/policy) wajib dilewati aman tanpa error
+      await listeners.onCreated[0]('managed-1', {
+        id: 'managed-1',
+        parentId: '1',
+        title: 'Policy Bookmark',
+        url: 'https://github.com/corp/policy',
+        unmodifiable: 'managed',
+      });
+      assert.equal(movedEvents.length, 0, 'Bookmark managed tidak boleh dipindahkan');
+
+      // 3. Dua batch APPLY_SORT_MOVES paralel ke folder bersarang baru TIDAK boleh membuat folder duplikat
+      const [resA, resB] = await Promise.all([
+        sendMessage({
+          type: 'APPLY_SORT_MOVES',
+          payload: {
+            moves: [
+              {
+                bookmarkId: 'live-1',
+                targetFolderPath: 'Kerja / Riset / 2026',
+                assignTags: ['dev'],
+                assignCategory: 'Kerja',
+              },
+              {
+                bookmarkId: 'managed-1',
+                targetFolderPath: 'Kerja / Riset / 2026',
+              },
+            ],
+          },
+        }),
+        sendMessage({
+          type: 'APPLY_SORT_MOVES',
+          payload: {
+            moves: [
+              {
+                bookmarkId: 'live-2',
+                targetFolderPath: 'Kerja / Riset / 2026',
+                assignTags: ['dev'],
+                assignCategory: 'Kerja',
+              },
+            ],
+          },
+        }),
+      ]);
+
+      assert.equal(resA.ok, true);
+      assert.equal(resA.moved, 1);
+      assert.equal(resA.skipped, 1, 'Bookmark managed-1 wajib dilewati aman');
+      assert.equal(resB.ok, true);
+      assert.equal(resB.moved, 1);
+
+      // Pastikan tepat 3 folder tercipta ("Kerja", "Riset", "2026") — 0 folder duplikat!
+      assert.equal(
+        createdFolders.length,
+        3,
+        `Harus tepat 3 folder bersarang tanpa duplikat, tercipta ${createdFolders.length}`,
+      );
+
+      // Pastikan assignTags & assignCategory tersimpan atomik di metadata
+      const metaAfterBatch = storageState.bookmark_rules_metadata as Record<
+        string,
+        { tags: string[]; category: string }
+      >;
+      assert.deepEqual(metaAfterBatch['live-1'].tags, ['lama', 'dev']);
+      assert.equal(metaAfterBatch['live-1'].category, 'Kerja');
+      assert.deepEqual(metaAfterBatch['live-2'].tags, ['dev']);
+
+      // 4. onStartup / PRUNE_ORPHAN_METADATA membersihkan metadata yatim ('orphan-999') sambil menjaga live-1 & live-2
+      const pruneRes = await sendMessage({ type: 'PRUNE_ORPHAN_METADATA' });
+      assert.equal(pruneRes.ok, true);
+      assert.equal(pruneRes.pruned, 1);
+      const metaAfterPrune = storageState.bookmark_rules_metadata as Record<string, unknown>;
+      assert.equal('orphan-999' in metaAfterPrune, false, 'Metadata yatim wajib dibersihkan');
+      assert.equal('live-1' in metaAfterPrune, true, 'Metadata aktif wajib dipertahankan');
+      assert.equal('live-2' in metaAfterPrune, true, 'Metadata aktif wajib dipertahankan');
+    } finally {
+      if (prevChrome === undefined) {
+        delete (globalThis as Record<string, unknown>).chrome;
+      } else {
+        (globalThis as Record<string, unknown>).chrome = prevChrome;
+      }
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+
 

@@ -55,13 +55,39 @@ export function extractHashtagsFromTitle(rawTitle: string): {
   };
 }
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
+/**
+ * Iterative two-pointer wildcard (*) matcher immune to ReDoS / catastrophic regex backtracking.
+ */
+export function matchesGlobPattern(pattern: string, value: string): boolean {
+  const p = String(pattern || '').toLowerCase();
+  const s = String(value || '').toLowerCase();
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
 
-function globToRegex(pattern: string): RegExp {
-  const escaped = escapeRegex(pattern.toLowerCase()).replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`);
+  while (si < s.length) {
+    if (pi < p.length && p[pi] === s[si]) {
+      pi++;
+      si++;
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (pi < p.length && p[pi] === '*') {
+    pi++;
+  }
+
+  return pi === p.length;
 }
 
 export function matchesDomainPattern(hostname: string, domainPattern: string): boolean {
@@ -82,7 +108,7 @@ export function matchesDomainPattern(hostname: string, domainPattern: string): b
       return host === base || host.endsWith(`.${base}`);
     }
     if (pat.includes('*')) {
-      return globToRegex(pat).test(host);
+      return matchesGlobPattern(pat, host);
     }
     return host === pat || host.endsWith(`.${pat}`);
   });
@@ -109,7 +135,7 @@ export function matchesPathPattern(
     }
     case 'glob': {
       const target = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-      return globToRegex(target).test(normalizedPath);
+      return matchesGlobPattern(target, normalizedPath);
     }
     case 'contains':
     default:

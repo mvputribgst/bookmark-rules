@@ -855,6 +855,30 @@ export const EXTENSION_TEST_DEFINITIONS: TestDefinition[] = [
       );
     },
   },
+  {
+    id: 'stability-redos-and-worker-hardening',
+    suite: 'Uji Performa & Stres',
+    name: 'Pencocokan glob tahan ReDoS (< 50 ms) & service worker MV3 memiliki proteksi impor massal + GC metadata',
+    run: () => {
+      const t0 = performance.now();
+      const redosMatched = matchesPathPattern(
+        `/${'a'.repeat(4000)}`,
+        '*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b',
+        'glob',
+      );
+      const elapsed = performance.now() - t0;
+      assertCond(redosMatched === false, 'Pola ReDoS buatan tidak boleh cocok');
+      assertCond(elapsed < 50, `Pencocokan glob terlalu lambat (${elapsed.toFixed(1)} ms)`);
+
+      const files = buildExtensionPackageFiles();
+      const bgJs = String(files.find((f) => f.name === 'background.js')?.content ?? '');
+      const optionsJs = String(files.find((f) => f.name === 'options.js')?.content ?? '');
+      assertCond(bgJs.includes('onImportBegan'), 'Service worker wajib menjeda auto-sort saat impor HTML massal');
+      assertCond(bgJs.includes('APPLY_SORT_MOVES'), 'Service worker wajib memusatkan batch sortir melalui antrean mutex');
+      assertCond(bgJs.includes('pruneOrphanMetadata'), 'Service worker wajib membersihkan metadata yatim saat startup');
+      assertCond(optionsJs.includes('chrome.storage?.onChanged'), 'Halaman Opsi wajib sinkron langsung dengan perubahan storage');
+    },
+  },
 ];
 
 export async function runExtensionTestSuite(suiteFilter?: string): Promise<TestCaseResult[]> {

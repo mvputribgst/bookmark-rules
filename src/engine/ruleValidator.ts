@@ -1,6 +1,7 @@
 import type { BookmarkItem, RuleMatchType, SortRule } from '../types/bookmark';
 import {
   evaluateRuleAgainstBookmark,
+  matchesGlobPattern,
   matchesPathPattern,
   normalizeFolderPath,
   ruleHasAnyCondition,
@@ -49,15 +50,6 @@ export interface RuleValidationReport {
 const VALID_DOMAIN_TOKEN_RE =
   /^(\*\.)?[a-z0-9*]([a-z0-9*-]*[a-z0-9*])?(\.[a-z0-9*]([a-z0-9*-]*[a-z0-9*])?)+$/i;
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function globToRegex(pattern: string): RegExp {
-  const escaped = escapeRegex(pattern.toLowerCase()).replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`);
-}
-
 function splitDomainTokens(pattern: string): string[] {
   return pattern
     .split(',')
@@ -90,7 +82,7 @@ function singleDomainSubsumes(tokenA: string, tokenB: string): boolean {
   }
 
   if (aHasWildcard && !bHasWildcard) {
-    return globToRegex(tokenA).test(tokenB);
+    return matchesGlobPattern(tokenA, tokenB);
   }
 
   return tokenA === tokenB;

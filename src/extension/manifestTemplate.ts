@@ -196,9 +196,34 @@ export function normalizeCrossDomainPath(pathname) {
   return cleaned.length > 1 && cleaned.endsWith('/') ? cleaned.slice(0, -1) : cleaned || '/';
 }
 
-function globMatch(pattern, value) {
-  const escaped = pattern.toLowerCase().replace(/[.+?^$()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*');
-  return new RegExp('^' + escaped + '$').test(value.toLowerCase());
+export function globMatch(pattern, value) {
+  const p = String(pattern || '').toLowerCase();
+  const s = String(value || '').toLowerCase();
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (si < s.length) {
+    if (pi < p.length && p[pi] === s[si]) {
+      pi++;
+      si++;
+    } else if (pi < p.length && p[pi] === '*') {
+      starIdx = pi;
+      matchIdx = si;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      si = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] === '*') {
+    pi++;
+  }
+  return pi === p.length;
 }
 
 export function extractHashtagsFromTitle(rawTitle) {
@@ -309,17 +334,19 @@ export function findDuplicateGroups(
   minPathSegments = 2,
   stripTracking = true
 ) {
+  const safeBookmarks = Array.isArray(bookmarks) ? bookmarks.filter((b) => b && typeof b === 'object' && b.id) : [];
+  const safeAliases = Array.isArray(aliases) ? aliases.filter((a) => a && typeof a === 'object' && a.fromDomain && a.toDomain) : [];
   const groups = [];
   const used = new Set();
   const parsedMap = new Map();
-  for (const bm of bookmarks) {
+  for (const bm of safeBookmarks) {
     const p = parseUrl(bm.url, stripTracking);
     if (p) parsedMap.set(bm.id, p);
   }
 
   // Pass 1: Exact canonical duplicates
   const exactMap = new Map();
-  for (const bm of bookmarks) {
+  for (const bm of safeBookmarks) {
     const p = parsedMap.get(bm.id);
     if (!p) continue;
     const list = exactMap.get(p.canonical) || [];
@@ -335,13 +362,13 @@ export function findDuplicateGroups(
 
   // Pass 2: Domain migration alias + identical normalized path
   const aliasLookup = new Map(
-    aliases.map((a) => [
+    safeAliases.map((a) => [
       String(a.fromDomain).toLowerCase().replace(/^www\\./, ''),
       String(a.toDomain).toLowerCase().replace(/^www\\./, ''),
     ])
   );
   const aliasMap = new Map();
-  for (const bm of bookmarks) {
+  for (const bm of safeBookmarks) {
     if (used.has(bm.id)) continue;
     const p = parsedMap.get(bm.id);
     if (!p) continue;
@@ -363,7 +390,7 @@ export function findDuplicateGroups(
 
   // Pass 3: Heuristic cross-domain identical deep path
   const pathMap = new Map();
-  for (const bm of bookmarks) {
+  for (const bm of safeBookmarks) {
     if (used.has(bm.id)) continue;
     const p = parsedMap.get(bm.id);
     if (!p) continue;
@@ -547,7 +574,9 @@ function rulesExplicitlyCompete(a, b) {
 }
 
 export function validateRuleset(rules) {
-  const ordered = [...(Array.isArray(rules) ? rules : [])].sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
+  const ordered = [...(Array.isArray(rules) ? rules : [])]
+    .filter((r) => r && typeof r === 'object')
+    .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
   const issues = [];
 
   for (const rule of ordered) {
@@ -912,17 +941,158 @@ export function stripBrowserRootPrefix(folderPath) {
   return parts.join(' / ');
 }
 
+export function isAlreadyInTargetFolder(currentFolderPath, targetFolderPath) {
+  const normTarget = normFolderPath(targetFolderPath).toLowerCase();
+  if (!normTarget) return true;
+  const normCurrent = stripBrowserRootPrefix(currentFolderPath).toLowerCase();
+  return normCurrent === normTarget;
+}
+
+export function sanitizeFolderPathSegments(folderPath, maxDepth = 12, maxSegmentLength = 120) {
+  return String(folderPath || '')
+    .split('/')
+    .map((s) => s.trim().slice(0, maxSegmentLength))
+    .filter(Boolean)
+    .slice(0, maxDepth);
+}
+
+const ALLOWED_PATH_MATCH_TYPES = new Set(['contains', 'prefix', 'exact', 'glob']);
+
+export function sanitizeRule(raw, fallbackPriority = 1) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const name = String(raw.name || '').trim().slice(0, 120);
+  const targetFolderPath = sanitizeFolderPathSegments(raw.targetFolderPath).join(' / ');
+  if (!name || !targetFolderPath) return null;
+  const prioNum = Number(raw.priority);
+  const priority = Number.isFinite(prioNum) && prioNum >= 1 ? Math.floor(prioNum) : fallbackPriority;
+  const pathMatchType = ALLOWED_PATH_MATCH_TYPES.has(raw.pathMatchType) ? raw.pathMatchType : 'contains';
+  const id = String(raw.id || '').trim().slice(0, 80) || ('rule-' + fallbackPriority + '-' + Math.random().toString(36).slice(2, 7));
+  return {
+    id,
+    name,
+    enabled: raw.enabled !== false,
+    priority,
+    domainPattern: String(raw.domainPattern || '').trim().slice(0, 500),
+    pathPattern: String(raw.pathPattern || '').trim().slice(0, 300),
+    pathMatchType,
+    titleKeyword: String(raw.titleKeyword || '').trim().slice(0, 300),
+    matchTags: normTags(raw.matchTags).slice(0, 20),
+    matchCategory: String(raw.matchCategory || '').trim().slice(0, 60),
+    targetFolderPath,
+    assignTags: normTags(raw.assignTags).slice(0, 20),
+    assignCategory: String(raw.assignCategory || '').trim().slice(0, 60),
+  };
+}
+
+function hasUnsafeKeysBounded(obj, depth = 0) {
+  if (depth > 20) return true;
+  if (!obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) return obj.some((item) => hasUnsafeKeysBounded(item, depth + 1));
+  for (const key of Object.keys(obj)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return true;
+    if (hasUnsafeKeysBounded(obj[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+export function sanitizeImportedPayload(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { ok: false, error: 'Konten JSON kosong.' };
+  }
+  if (rawText.length > 5 * 1024 * 1024) {
+    return { ok: false, error: 'Ukuran berkas melebihi batas aman 5 MB.' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText.trim());
+  } catch {
+    return { ok: false, error: 'Format JSON tidak valid (gagal diparsing).' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasUnsafeKeysBounded(parsed)) {
+    return { ok: false, error: 'Berkas JSON tidak valid atau mengandung kunci tidak aman.' };
+  }
+  const validApps = new Set(['bookmark-rules-extension', 'marka-bookmark-extension']);
+  if (!validApps.has(parsed.app) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.rules)) {
+    return { ok: false, error: 'Format bukan berkas ekspor Bookmark Rules v1.' };
+  }
+  if (parsed.rules.length > 500) {
+    return { ok: false, error: 'Jumlah aturan melebihi batas aman (maksimal 500 aturan).' };
+  }
+
+  const sanitizedRules = [];
+  const seenRuleIds = new Set();
+  for (let i = 0; i < parsed.rules.length; i++) {
+    const clean = sanitizeRule(parsed.rules[i], i + 1);
+    if (!clean) continue;
+    if (seenRuleIds.has(clean.id)) {
+      clean.id = clean.id + '-' + (i + 1);
+    }
+    seenRuleIds.add(clean.id);
+    sanitizedRules.push(clean);
+  }
+
+  const domainAliases = [];
+  if (Array.isArray(parsed.domainAliases)) {
+    for (let i = 0; i < Math.min(parsed.domainAliases.length, 300); i++) {
+      const a = parsed.domainAliases[i];
+      if (!a || typeof a !== 'object') continue;
+      const fromDomain = String(a.fromDomain || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/\\/.*$/, '');
+      const toDomain = String(a.toDomain || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/\\/.*$/, '');
+      if (!fromDomain || !toDomain || fromDomain === toDomain) continue;
+      domainAliases.push({
+        id: String(a.id || ('alias-' + (i + 1))).slice(0, 80),
+        fromDomain: fromDomain.slice(0, 120),
+        toDomain: toDomain.slice(0, 120),
+        note: String(a.note || '').trim().slice(0, 160),
+      });
+    }
+  }
+
+  const categories = Array.isArray(parsed.categories)
+    ? Array.from(new Set(parsed.categories.map((c) => String(c || '').trim().slice(0, 60)).filter(Boolean))).slice(0, 100)
+    : [];
+  const tags = Array.isArray(parsed.tags)
+    ? normTags(parsed.tags).slice(0, 200)
+    : [];
+
+  const settings = {};
+  if (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)) {
+    if (typeof parsed.settings.autoSortOnCreate === 'boolean') settings.autoSortOnCreate = parsed.settings.autoSortOnCreate;
+    if (typeof parsed.settings.confirmBeforeManualSort === 'boolean') settings.confirmBeforeManualSort = parsed.settings.confirmBeforeManualSort;
+    if (typeof parsed.settings.stripTrackingParams === 'boolean') settings.stripTrackingParams = parsed.settings.stripTrackingParams;
+    const minSeg = Number(parsed.settings.minPathSegmentsForCrossDomain);
+    if (Number.isFinite(minSeg) && minSeg >= 1 && minSeg <= 5) {
+      settings.minPathSegmentsForCrossDomain = Math.floor(minSeg);
+    }
+  }
+
+  return {
+    ok: true,
+    payload: {
+      rules: sanitizedRules,
+      droppedRules: parsed.rules.length - sanitizedRules.length,
+      domainAliases,
+      categories,
+      tags,
+      settings,
+    },
+  };
+}
+
 export function analyzeNaturalFolders({
   folders = [],
   bookmarks = [],
   existingRules = [],
   rootContainerIds = ['0', '1', '2', '3'],
 }) {
-  const rootSet = new Set(rootContainerIds.map(String));
+  const rootSet = new Set((Array.isArray(rootContainerIds) ? rootContainerIds : ['0', '1', '2', '3']).map(String));
+  const safeFolders = Array.isArray(folders) ? folders.filter((f) => f && typeof f === 'object') : [];
+  const safeBookmarks = Array.isArray(bookmarks) ? bookmarks.filter((b) => b && typeof b === 'object') : [];
+  const safeExistingRules = Array.isArray(existingRules) ? existingRules.filter((r) => r && typeof r === 'object') : [];
   const bookmarksByFolder = new Map();
   const organizedBookmarks = [];
 
-  for (const bm of bookmarks) {
+  for (const bm of safeBookmarks) {
     const fId = String(bm.parentId ?? bm.folderId ?? '');
     if (!fId || rootSet.has(fId)) continue;
     const parsed = parseUrl(bm.url, true);
@@ -938,7 +1108,7 @@ export function analyzeNaturalFolders({
   let skippedLowSignalFolders = 0;
   const proposals = [];
 
-  for (const folder of folders) {
+  for (const folder of safeFolders) {
     const fId = String(folder.id || '');
     if (!fId || rootSet.has(fId)) continue;
     const items = bookmarksByFolder.get(fId) || [];
@@ -951,7 +1121,7 @@ export function analyzeNaturalFolders({
     analyzedFolders++;
 
     const uncoveredItems = items.filter((bm) => {
-      const matched = matchRule(bm, existingRules);
+      const matched = matchRule(bm, safeExistingRules);
       if (!matched) return true;
       return normFolderPath(matched.targetFolderPath).toLowerCase() !== targetLower;
     });
@@ -1394,14 +1564,31 @@ export function buildPageTokens(currentPage, totalPages) {
 function createBackgroundJs(): string {
   return `// Bookmark Rules — Manifest V3 Background Service Worker (Chrome & Brave)
 import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
-import { extractHashtagsFromTitle, matchRule } from './rules-engine.js';
+import {
+  extractHashtagsFromTitle,
+  matchRule,
+  sanitizeFolderPathSegments,
+} from './rules-engine.js';
 
-// Mutex queue mencegah pembuatan folder duplikat saat Chrome/Brave Sync atau impor HTML paralel
+// Mutex queue mencegah pembuatan folder duplikat saat Chrome/Brave Sync, batch sortir, atau impor paralel
 let folderQueue = Promise.resolve();
 // Mutex queue mencegah race-condition saling menimpa pada penulisan chrome.storage.local
 let storageQueue = Promise.resolve();
-// Melacak URL yang sedang disimpan lewat popup agar onCreated tidak memproses ganda
-const popupManagedUrls = new Set();
+// Ref-counted map melacak URL yang sedang disimpan lewat popup agar onCreated tidak memproses ganda
+const popupManagedUrls = new Map();
+// Jeda auto-sort saat pengguna sedang melakukan impor HTML massal (onImportBegan -> onImportEnded)
+let isBulkImporting = false;
+let bulkImportGuardTimer = null;
+
+function markPopupManagedUrl(url) {
+  popupManagedUrls.set(url, (popupManagedUrls.get(url) || 0) + 1);
+}
+
+function unmarkPopupManagedUrl(url) {
+  const count = (popupManagedUrls.get(url) || 0) - 1;
+  if (count <= 0) popupManagedUrls.delete(url);
+  else popupManagedUrls.set(url, count);
+}
 
 function enqueueStorageWrite(taskFn) {
   const nextTask = storageQueue.then(() => taskFn());
@@ -1443,11 +1630,84 @@ async function ensureDefaultStorageInitialized() {
   });
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  ensureDefaultStorageInitialized().catch((err) => {
-    console.warn('[Bookmark Rules] Gagal menginisialisasi konfigurasi awal:', err);
+function collectLiveBookmarkIds(nodes, acc = new Set()) {
+  if (!Array.isArray(nodes)) return acc;
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.id && node.url) acc.add(String(node.id));
+    if (Array.isArray(node.children)) {
+      collectLiveBookmarkIds(node.children, acc);
+    }
+  }
+  return acc;
+}
+
+async function pruneOrphanMetadata() {
+  return enqueueStorageWrite(async () => {
+    const [tree, stored] = await Promise.all([
+      chrome.bookmarks.getTree(),
+      chrome.storage.local.get(['bookmark_rules_metadata']),
+    ]);
+    const currentMeta =
+      stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object'
+        ? stored.bookmark_rules_metadata
+        : null;
+    if (!currentMeta) return 0;
+
+    const liveIds = collectLiveBookmarkIds(tree);
+    let pruned = 0;
+    const nextMeta = {};
+    for (const [id, value] of Object.entries(currentMeta)) {
+      if (liveIds.has(String(id))) {
+        nextMeta[id] = value;
+      } else {
+        pruned++;
+      }
+    }
+    if (pruned > 0) {
+      await chrome.storage.local.set({ bookmark_rules_metadata: nextMeta });
+    }
+    return pruned;
   });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureDefaultStorageInitialized()
+    .then(() => pruneOrphanMetadata())
+    .catch((err) => {
+      console.warn('[Bookmark Rules] Gagal menginisialisasi konfigurasi awal:', err);
+    });
 });
+
+if (chrome.runtime.onStartup && typeof chrome.runtime.onStartup.addListener === 'function') {
+  chrome.runtime.onStartup.addListener(() => {
+    pruneOrphanMetadata().catch((err) => {
+      console.warn('[Bookmark Rules] Gagal membersihkan metadata yatim saat startup:', err);
+    });
+  });
+}
+
+if (chrome.bookmarks.onImportBegan && typeof chrome.bookmarks.onImportBegan.addListener === 'function') {
+  chrome.bookmarks.onImportBegan.addListener(() => {
+    isBulkImporting = true;
+    if (bulkImportGuardTimer) clearTimeout(bulkImportGuardTimer);
+    // Pengaman: buka kembali jeda otomatis setelah 60 detik bila impor dibatalkan tiba-tiba
+    bulkImportGuardTimer = setTimeout(() => {
+      isBulkImporting = false;
+      bulkImportGuardTimer = null;
+    }, 60000);
+  });
+}
+
+if (chrome.bookmarks.onImportEnded && typeof chrome.bookmarks.onImportEnded.addListener === 'function') {
+  chrome.bookmarks.onImportEnded.addListener(() => {
+    isBulkImporting = false;
+    if (bulkImportGuardTimer) {
+      clearTimeout(bulkImportGuardTimer);
+      bulkImportGuardTimer = null;
+    }
+  });
+}
 
 async function getConfig() {
   try {
@@ -1496,6 +1756,36 @@ async function upsertBookmarkMetadataSerialized(bookmarkId, tags, category) {
   });
 }
 
+async function upsertMetadataBatchSerialized(updates) {
+  if (!Array.isArray(updates) || updates.length === 0) return;
+  return enqueueStorageWrite(async () => {
+    const data = await chrome.storage.local.get(['bookmark_rules_metadata', 'bookmark_rules_tags']);
+    const currentMeta =
+      data.bookmark_rules_metadata && typeof data.bookmark_rules_metadata === 'object'
+        ? data.bookmark_rules_metadata
+        : {};
+    const currentTags = Array.isArray(data.bookmark_rules_tags) ? data.bookmark_rules_tags : [];
+    const nextMeta = { ...currentMeta };
+    const extraTags = [];
+
+    for (const upd of updates) {
+      const id = String(upd.bookmarkId);
+      const prev = nextMeta[id] || { tags: [], category: '' };
+      const mergedTags = Array.from(
+        new Set([...(Array.isArray(prev.tags) ? prev.tags : []), ...(Array.isArray(upd.assignTags) ? upd.assignTags : [])])
+      );
+      const nextCat = upd.assignCategory || prev.category || '';
+      nextMeta[id] = { tags: mergedTags, category: nextCat };
+      for (const t of mergedTags) extraTags.push(t);
+    }
+
+    await chrome.storage.local.set({
+      bookmark_rules_metadata: nextMeta,
+      bookmark_rules_tags: Array.from(new Set([...currentTags, ...extraTags])),
+    });
+  });
+}
+
 function collectRemovedNodeIds(rootId, node, acc = new Set()) {
   if (rootId) acc.add(String(rootId));
   if (node && typeof node === 'object') {
@@ -1511,23 +1801,27 @@ function collectRemovedNodeIds(rootId, node, acc = new Set()) {
 
 async function resolveDefaultRootId() {
   const tree = await chrome.bookmarks.getTree();
-  const rootChildren = tree[0]?.children || [];
-  const preferred = rootChildren.find((n) => n.id === '1') || rootChildren[0];
+  const rootChildren = Array.isArray(tree?.[0]?.children) ? tree[0].children : [];
+  const writable = rootChildren.filter((n) => n && !n.unmodifiable);
+  const preferred =
+    writable.find((n) => n.id === '1') ||
+    writable[0] ||
+    rootChildren.find((n) => n.id === '1') ||
+    rootChildren[0];
   return preferred ? preferred.id : '1';
 }
 
 function ensureFolderByPathSerialized(folderPath) {
   const task = folderQueue.then(async () => {
-    const parts = String(folderPath)
-      .split('/')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parts = sanitizeFolderPathSegments(folderPath, 12, 120);
     if (parts.length === 0) return resolveDefaultRootId();
 
     let currentParentId = await resolveDefaultRootId();
     for (const part of parts) {
       const children = await chrome.bookmarks.getChildren(currentParentId);
-      const found = children.find((c) => !c.url && c.title.toLowerCase() === part.toLowerCase());
+      const found = children.find(
+        (c) => c && !c.url && !c.unmodifiable && String(c.title || '').toLowerCase() === part.toLowerCase()
+      );
       if (found) {
         currentParentId = found.id;
       } else {
@@ -1539,6 +1833,73 @@ function ensureFolderByPathSerialized(folderPath) {
   });
   folderQueue = task.catch(() => {});
   return task;
+}
+
+async function applyBatchSortMoves(payload) {
+  const moves = Array.isArray(payload?.moves) ? payload.moves : [];
+  if (moves.length === 0) {
+    return { ok: true, moved: 0, skipped: 0, failed: 0 };
+  }
+
+  let moved = 0;
+  let skipped = 0;
+  let failed = 0;
+  const folderCache = new Map();
+  const metadataUpdates = [];
+
+  for (const item of moves) {
+    const bookmarkId = String(item?.bookmarkId || '').trim();
+    const targetPath = sanitizeFolderPathSegments(item?.targetFolderPath, 12, 120).join(' / ');
+    if (!bookmarkId || !targetPath) {
+      skipped++;
+      continue;
+    }
+
+    try {
+      const nodes = typeof chrome.bookmarks.get === 'function' ? await chrome.bookmarks.get(bookmarkId) : null;
+      const currentNode = Array.isArray(nodes) ? nodes[0] : null;
+      if (currentNode) {
+        if (!currentNode.url || currentNode.unmodifiable) {
+          skipped++;
+          continue;
+        }
+      }
+
+      const cacheKey = targetPath.toLowerCase();
+      let targetFolderId = folderCache.get(cacheKey);
+      if (!targetFolderId) {
+        targetFolderId = await ensureFolderByPathSerialized(targetPath);
+        folderCache.set(cacheKey, targetFolderId);
+      }
+
+      if (!currentNode || currentNode.parentId !== targetFolderId) {
+        await chrome.bookmarks.move(bookmarkId, { parentId: targetFolderId });
+        moved++;
+      } else {
+        skipped++;
+      }
+
+      const assignTags = Array.isArray(item.assignTags)
+        ? item.assignTags.map((t) => String(t).trim().replace(/^#/, '').toLowerCase()).filter(Boolean)
+        : [];
+      const assignCategory = typeof item.assignCategory === 'string' ? item.assignCategory.trim() : '';
+      if (assignTags.length > 0 || assignCategory) {
+        metadataUpdates.push({ bookmarkId, assignTags, assignCategory });
+      }
+    } catch {
+      failed++;
+    }
+  }
+
+  if (metadataUpdates.length > 0) {
+    try {
+      await upsertMetadataBatchSerialized(metadataUpdates);
+    } catch (err) {
+      console.warn('[Bookmark Rules] Gagal menyimpan metadata batch sortir:', err);
+    }
+  }
+
+  return { ok: true, moved, skipped, failed };
 }
 
 async function saveBookmarkFromPopup(payload) {
@@ -1582,12 +1943,13 @@ async function saveBookmarkFromPopup(payload) {
 
   if (bookmarkId) {
     try {
+      const nodes = await chrome.bookmarks.get(bookmarkId);
+      if (nodes[0] && nodes[0].unmodifiable) {
+        return { ok: false, error: 'Bookmark ini dikelola oleh kebijakan organisasi dan tidak dapat diubah.' };
+      }
       await chrome.bookmarks.update(bookmarkId, { title: cleanTitle });
-      if (shouldRouteByRule && targetFolderId) {
-        const nodes = await chrome.bookmarks.get(bookmarkId);
-        if (nodes[0] && nodes[0].parentId !== targetFolderId) {
-          await chrome.bookmarks.move(bookmarkId, { parentId: targetFolderId });
-        }
+      if (shouldRouteByRule && targetFolderId && nodes[0] && nodes[0].parentId !== targetFolderId) {
+        await chrome.bookmarks.move(bookmarkId, { parentId: targetFolderId });
       }
       updated = true;
     } catch {
@@ -1596,7 +1958,7 @@ async function saveBookmarkFromPopup(payload) {
   }
 
   if (!bookmarkId) {
-    popupManagedUrls.add(rawUrl);
+    markPopupManagedUrl(rawUrl);
     try {
       const created = await chrome.bookmarks.create({
         parentId: targetFolderId,
@@ -1605,7 +1967,7 @@ async function saveBookmarkFromPopup(payload) {
       });
       bookmarkId = created.id;
     } finally {
-      setTimeout(() => popupManagedUrls.delete(rawUrl), 2000);
+      setTimeout(() => unmarkPopupManagedUrl(rawUrl), 2500);
     }
   }
 
@@ -1624,10 +1986,23 @@ async function saveBookmarkFromPopup(payload) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message && message.type === 'SAVE_ACTIVE_TAB_BOOKMARK') {
+  if (!message || typeof message !== 'object') return false;
+  if (message.type === 'SAVE_ACTIVE_TAB_BOOKMARK') {
     saveBookmarkFromPopup(message.payload)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Gagal menyimpan bookmark.' }));
+    return true;
+  }
+  if (message.type === 'APPLY_SORT_MOVES') {
+    applyBatchSortMoves(message.payload)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Gagal menerapkan sortir bookmark.' }));
+    return true;
+  }
+  if (message.type === 'PRUNE_ORPHAN_METADATA') {
+    pruneOrphanMetadata()
+      .then((pruned) => sendResponse({ ok: true, pruned }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Gagal membersihkan metadata.' }));
     return true;
   }
   return false;
@@ -1636,9 +2011,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // Otomatis mengekstrak #tag dari judul (Ctrl+D) & menyortir jika mode otomatis aktif
 chrome.bookmarks.onCreated.addListener(async (id, bookmark) => {
   try {
-    if (!bookmark || !bookmark.url) return;
+    if (isBulkImporting) return;
+    if (!bookmark || !bookmark.url || bookmark.unmodifiable) return;
     if (!/^https?:\\/\\//i.test(bookmark.url)) return;
-    if (popupManagedUrls.has(bookmark.url)) return;
+    if ((popupManagedUrls.get(bookmark.url) || 0) > 0) return;
 
     await ensureDefaultStorageInitialized();
     const { rules, settings, metadata } = await getConfig();
@@ -1864,7 +2240,12 @@ button { padding: 8px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 
 
 function createPopupJs(): string {
   return `import { DEFAULT_EXTENSION_CONFIG } from './default-rules.js';
-import { extractHashtagsFromTitle, findDuplicateGroups, matchRule } from './rules-engine.js';
+import {
+  extractHashtagsFromTitle,
+  findDuplicateGroups,
+  isAlreadyInTargetFolder,
+  matchRule,
+} from './rules-engine.js';
 
 const ruleCountSummary = document.getElementById('ruleCountSummary');
 const openOptionsBtn = document.getElementById('openOptionsBtn');
@@ -2111,13 +2492,23 @@ async function init() {
   }
 }
 
+let isActionBusy = false;
+
 autoToggle.addEventListener('change', async () => {
-  const stored = await chrome.storage.local.get(['bookmark_rules_settings']);
-  const next = { ...(stored.bookmark_rules_settings || {}), autoSortOnCreate: autoToggle.checked };
-  await chrome.storage.local.set({ bookmark_rules_settings: next });
-  statusMsg.textContent = autoToggle.checked
-    ? 'Mode sortir otomatis aktif saat bookmark baru ditambahkan.'
-    : 'Mode manual aktif. Sortir hanya berjalan setelah Anda konfirmasi.';
+  autoToggle.disabled = true;
+  try {
+    const stored = await chrome.storage.local.get(['bookmark_rules_settings']);
+    const next = { ...(stored.bookmark_rules_settings || {}), autoSortOnCreate: autoToggle.checked };
+    await chrome.storage.local.set({ bookmark_rules_settings: next });
+    statusMsg.textContent = autoToggle.checked
+      ? 'Mode sortir otomatis aktif saat bookmark baru ditambahkan.'
+      : 'Mode manual aktif. Sortir hanya berjalan setelah Anda konfirmasi.';
+  } catch {
+    autoToggle.checked = !autoToggle.checked;
+    statusMsg.textContent = 'Gagal menyimpan pengaturan sortir otomatis.';
+  } finally {
+    autoToggle.disabled = false;
+  }
 });
 
 async function flattenBookmarks(metadata = {}) {
@@ -2126,6 +2517,7 @@ async function flattenBookmarks(metadata = {}) {
   const walk = (nodes, folderPath) => {
     for (const n of nodes) {
       if (n.url) {
+        if (n.unmodifiable) continue;
         const meta = metadata[n.id] || { tags: [], category: '' };
         out.push({ ...n, folderPath, tags: meta.tags || [], category: meta.category || '' });
       }
@@ -2139,94 +2531,134 @@ async function flattenBookmarks(metadata = {}) {
   return out;
 }
 
+function updatePopupApplyButtonState() {
+  const selectedCount = pendingMoves.filter((m) => m.selected).length;
+  confirmApplyBtn.disabled = isActionBusy || selectedCount === 0;
+}
+
 previewBtn.addEventListener('click', async () => {
-  const stored = await chrome.storage.local.get(['bookmark_rules_list', 'bookmark_rules_metadata']);
-  const rules = stored.bookmark_rules_list || [];
-  const metadata = stored.bookmark_rules_metadata || {};
-  const all = await flattenBookmarks(metadata);
-  pendingMoves = [];
-  previewList.replaceChildren();
+  if (isActionBusy) return;
+  isActionBusy = true;
+  previewBtn.disabled = true;
+  try {
+    const stored = await chrome.storage.local.get(['bookmark_rules_list', 'bookmark_rules_metadata']);
+    const rules = Array.isArray(stored.bookmark_rules_list) ? stored.bookmark_rules_list : [];
+    const metadata = stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object'
+      ? stored.bookmark_rules_metadata
+      : {};
+    const all = await flattenBookmarks(metadata);
+    pendingMoves = [];
+    previewList.replaceChildren();
 
-  for (const bm of all) {
-    const matched = matchRule(bm, rules);
-    if (!matched || !matched.targetFolderPath) continue;
-    const normTarget = matched.targetFolderPath.split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
-    if (bm.folderPath.toLowerCase().endsWith(normTarget.toLowerCase())) continue;
+    for (const bm of all) {
+      const matched = matchRule(bm, rules);
+      if (!matched || !matched.targetFolderPath) continue;
+      const normTarget = matched.targetFolderPath.split('/').map((s) => s.trim()).filter(Boolean).join(' / ');
+      if (!normTarget || isAlreadyInTargetFolder(bm.folderPath, normTarget)) continue;
 
-    const item = { bm, rule: matched, selected: true };
-    pendingMoves.push(item);
+      const item = { bm, rule: matched, targetPath: normTarget, selected: true };
+      pendingMoves.push(item);
 
-    const label = document.createElement('label');
-    label.className = 'preview-item';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = true;
-    cb.addEventListener('change', () => {
-      item.selected = cb.checked;
-    });
-    const txt = document.createElement('span');
-    txt.textContent = (bm.title || bm.url) + ' → ' + normTarget;
-    label.append(cb, txt);
-    previewList.appendChild(label);
+      const label = document.createElement('label');
+      label.className = 'preview-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.addEventListener('change', () => {
+        item.selected = cb.checked;
+        updatePopupApplyButtonState();
+      });
+      const txt = document.createElement('span');
+      txt.textContent = (bm.title || bm.url) + ' → ' + normTarget;
+      label.append(cb, txt);
+      previewList.appendChild(label);
+    }
+
+    if (pendingMoves.length === 0) {
+      previewSection.hidden = true;
+      statusMsg.textContent = 'Semua bookmark sudah sesuai aturan.';
+      return;
+    }
+    previewSection.hidden = false;
+    statusMsg.textContent = pendingMoves.length + ' bookmark siap dipindahkan. Konfirmasi untuk melanjutkan.';
+  } catch {
+    statusMsg.textContent = 'Gagal memindai bookmark untuk pratinjau sortir.';
+  } finally {
+    isActionBusy = false;
+    previewBtn.disabled = false;
+    updatePopupApplyButtonState();
   }
-
-  if (pendingMoves.length === 0) {
-    previewSection.hidden = true;
-    statusMsg.textContent = 'Semua bookmark sudah sesuai aturan.';
-    return;
-  }
-  previewSection.hidden = false;
-  statusMsg.textContent = pendingMoves.length + ' bookmark siap dipindahkan. Konfirmasi untuk melanjutkan.';
 });
 
 cancelPreviewBtn.addEventListener('click', () => {
+  if (isActionBusy) return;
   previewSection.hidden = true;
   pendingMoves = [];
 });
 
 confirmApplyBtn.addEventListener('click', async () => {
-  const tree = await chrome.bookmarks.getTree();
-  const barId = tree[0]?.children?.[0]?.id || '1';
-  let moved = 0;
+  if (isActionBusy) return;
+  const selectedMoves = pendingMoves
+    .filter((item) => item.selected)
+    .map((item) => ({
+      bookmarkId: item.bm.id,
+      targetFolderPath: item.targetPath,
+      assignTags: Array.isArray(item.rule.assignTags) ? item.rule.assignTags : [],
+      assignCategory: item.rule.assignCategory || '',
+    }));
+  if (selectedMoves.length === 0) return;
 
-  for (const item of pendingMoves) {
-    if (!item.selected) continue;
-    try {
-      const parts = item.rule.targetFolderPath.split('/').map((s) => s.trim()).filter(Boolean);
-      let parentId = barId;
-      for (const part of parts) {
-        const children = await chrome.bookmarks.getChildren(parentId);
-        const found = children.find((c) => !c.url && c.title.toLowerCase() === part.toLowerCase());
-        parentId = found ? found.id : (await chrome.bookmarks.create({ parentId, title: part })).id;
-      }
-      if (item.bm.parentId !== parentId) {
-        await chrome.bookmarks.move(item.bm.id, { parentId });
-        moved++;
-      }
-    } catch {
-      // Lanjutkan dengan aman jika satu node terkunci/dihapus
+  isActionBusy = true;
+  confirmApplyBtn.disabled = true;
+  cancelPreviewBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'APPLY_SORT_MOVES',
+      payload: { moves: selectedMoves },
+    });
+    if (!res || !res.ok) {
+      statusMsg.textContent = res?.error || 'Gagal menerapkan sortir bookmark.';
+      return;
     }
+    previewSection.hidden = true;
+    pendingMoves = [];
+    statusMsg.textContent =
+      res.failed > 0
+        ? res.moved + ' bookmark dipindahkan (' + res.failed + ' dilewati karena terkunci/dihapus).'
+        : res.moved + ' bookmark berhasil dipindahkan.';
+  } catch {
+    statusMsg.textContent = 'Gagal berkomunikasi dengan service worker saat menyortir.';
+  } finally {
+    isActionBusy = false;
+    cancelPreviewBtn.disabled = false;
+    updatePopupApplyButtonState();
   }
-
-  previewSection.hidden = true;
-  pendingMoves = [];
-  statusMsg.textContent = moved + ' bookmark berhasil dipindahkan.';
 });
 
 scanDupBtn.addEventListener('click', async () => {
-  const stored = await chrome.storage.local.get(['bookmark_rules_aliases', 'bookmark_rules_settings']);
-  const aliases = Array.isArray(stored.bookmark_rules_aliases) ? stored.bookmark_rules_aliases : [];
-  const settings = stored.bookmark_rules_settings || {};
-  const all = await flattenBookmarks();
-  const dupGroups = findDuplicateGroups(
-    all,
-    aliases,
-    settings.minPathSegmentsForCrossDomain || 2,
-    settings.stripTrackingParams !== false
-  );
-  statusMsg.textContent = dupGroups.length
-    ? 'Ditemukan ' + dupGroups.length + ' grup duplikat. Buka "Kelola Aturan" → tab Deteksi Duplikat untuk membersihkan.'
-    : 'Tidak ditemukan bookmark duplikat.';
+  if (isActionBusy) return;
+  isActionBusy = true;
+  scanDupBtn.disabled = true;
+  try {
+    const stored = await chrome.storage.local.get(['bookmark_rules_aliases', 'bookmark_rules_settings']);
+    const aliases = Array.isArray(stored.bookmark_rules_aliases) ? stored.bookmark_rules_aliases : [];
+    const settings = stored.bookmark_rules_settings || {};
+    const all = await flattenBookmarks();
+    const dupGroups = findDuplicateGroups(
+      all,
+      aliases,
+      settings.minPathSegmentsForCrossDomain || 2,
+      settings.stripTrackingParams !== false
+    );
+    statusMsg.textContent = dupGroups.length
+      ? 'Ditemukan ' + dupGroups.length + ' grup duplikat. Buka "Kelola Aturan" → tab Deteksi Duplikat untuk membersihkan.'
+      : 'Tidak ditemukan bookmark duplikat.';
+  } catch {
+    statusMsg.textContent = 'Gagal memindai bookmark duplikat.';
+  } finally {
+    isActionBusy = false;
+    scanDupBtn.disabled = false;
+  }
 });
 
 init();
@@ -2244,10 +2676,13 @@ import {
   buildPageTokens,
   extractHashtagsFromTitle,
   findDuplicateGroups,
+  globMatch,
+  isAlreadyInTargetFolder,
   matchAllRules,
   matchRule,
   paginateList,
   parseUrl,
+  sanitizeImportedPayload,
   validateRuleset,
 } from '../rules-engine.js';
 
@@ -2279,10 +2714,13 @@ runCheck('manifest.json valid Manifest V3 dengan ikon PNG lengkap, options_ui, p
   }
 });
 
-runCheck('background.js dilengkapi onInstalled, pembersihan onRemoved, dan antrean storageQueue', () => {
+runCheck('background.js dilengkapi onInstalled, onStartup GC, onImportBegan/Ended pause, APPLY_SORT_MOVES & mutex antrean', () => {
   const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   assert.ok(bg.includes('chrome.runtime.onInstalled.addListener'), 'onInstalled wajib ada');
+  assert.ok(bg.includes('chrome.runtime.onStartup'), 'onStartup orphan GC wajib ada');
+  assert.ok(bg.includes('chrome.bookmarks.onImportBegan'), 'onImportBegan pause wajib ada');
   assert.ok(bg.includes('chrome.bookmarks.onRemoved.addListener'), 'onRemoved cleanup wajib ada');
+  assert.ok(bg.includes('APPLY_SORT_MOVES'), 'Handler batch APPLY_SORT_MOVES wajib ada');
   assert.ok(bg.includes('storageQueue'), 'Antrean storageQueue mutex wajib ada');
   assert.ok(bg.includes('folderQueue'), 'Antrean folderQueue mutex wajib ada');
 });
@@ -2405,6 +2843,39 @@ runCheck('rules-engine.js mendukung paginasi aman untuk temuan duplikat & option
   assert.ok(optionsHtml.includes('id="dupPageSizeSelect"'), 'Pemilih jumlah per halaman duplikat wajib ada di options.html');
   assert.ok(optionsHtml.includes('id="modalMovePagination"'), 'Kontrol paginasi modal pratinjau sortir wajib ada di options.html');
   assert.ok(!optionsJs.includes('.slice(0, 150)'), 'Daftar bookmark tidak boleh terpotong statis 150 item lagi');
+  assert.ok(optionsJs.includes('chrome.storage?.onChanged'), 'options.js wajib sinkron otomatis lewat chrome.storage.onChanged');
+  assert.ok(optionsJs.includes('APPLY_SORT_MOVES'), 'options.js wajib memproses sortir massal lewat service worker');
+});
+
+runCheck('Stabilitas mesin: globMatch kebal ReDoS, komparasi folder persis & sanitasi impor ketat', () => {
+  // 1. ReDoS immunity test (pola wildcard berulang pada string panjang selesai < 50ms)
+  const t0 = Date.now();
+  const matched = globMatch('*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b', '/' + 'a'.repeat(4000));
+  assert.equal(matched, false);
+  assert.ok(Date.now() - t0 < 100, 'globMatch harus tahan ReDoS dan selesai sangat cepat');
+
+  // 2. Folder comparison tidak terkecoh oleh akhiran nama folder (WebDev vs Dev)
+  assert.equal(isAlreadyInTargetFolder('Bookmarks Bar / Dev', 'Dev'), true);
+  assert.equal(isAlreadyInTargetFolder('Bookmarks Bar / WebDev', 'Dev'), false);
+  assert.equal(isAlreadyInTargetFolder('Bookmarks Bar / Kerja / Dev', 'Dev'), false);
+
+  // 3. Sanitasi impor membuang entri rusak dan menolak prototype pollution
+  const dirtyJson = JSON.stringify({
+    schemaVersion: 1,
+    app: 'bookmark-rules-extension',
+    rules: [
+      { id: 'ok-1', name: 'Valid', domainPattern: 'github.com', targetFolderPath: 'Dev' },
+      null,
+      { id: 'bad-1', name: '', targetFolderPath: 'Dev' },
+    ],
+  });
+  const clean = sanitizeImportedPayload(dirtyJson);
+  assert.equal(clean.ok, true);
+  assert.equal(clean.payload.rules.length, 1);
+  assert.equal(clean.payload.droppedRules, 2);
+
+  const protoAttack = '{"schemaVersion":1,"app":"bookmark-rules-extension","rules":[],"__proto__":{"polluted":true}}';
+  assert.equal(sanitizeImportedPayload(protoAttack).ok, false);
 });
 
 console.log('\\nSemua ' + passed + ' pengujian mandiri ekstensi Chrome/Brave LULUS.');

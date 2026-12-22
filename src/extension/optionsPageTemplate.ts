@@ -795,6 +795,11 @@ input:focus, select:focus, textarea:focus {
   font-size: 13px;
   font-weight: 500;
 }
+.notice.notice-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
 .error-box {
   padding: 10px 12px;
   border-radius: 6px;
@@ -856,9 +861,11 @@ import {
   analyzeNaturalFolders,
   buildPageTokens,
   findDuplicateGroups,
+  isAlreadyInTargetFolder,
   matchAllRules,
   matchRule,
   paginateList,
+  sanitizeImportedPayload,
   validateDraftRule,
   validateRuleset,
 } from './rules-engine.js';
@@ -1006,8 +1013,12 @@ const el = {
   confirmSortBtn: document.getElementById('confirmSortBtn'),
 };
 
-function showNotice(message) {
+let isSavingConfig = false;
+let isBusyOperation = false;
+
+function showNotice(message, isError = false) {
   el.notice.textContent = message;
+  el.notice.className = isError ? 'notice notice-error' : 'notice';
   el.notice.hidden = false;
 }
 
@@ -1026,27 +1037,77 @@ function parseCsvTags(raw) {
   );
 }
 
+// Hanya menulis konfigurasi aturan/tag/kategori/pengaturan tanpa menimpa bookmark_rules_metadata dari background/popup
 async function persistAll() {
-  await chrome.storage.local.set({
-    bookmark_rules_list: state.rules,
-    bookmark_rules_settings: state.settings,
-    bookmark_rules_aliases: state.aliases,
-    bookmark_rules_categories: state.categories,
-    bookmark_rules_tags: state.tags,
-    bookmark_rules_metadata: state.metadata,
-  });
-  renderExportJson();
+  isSavingConfig = true;
+  try {
+    await chrome.storage.local.set({
+      bookmark_rules_list: state.rules,
+      bookmark_rules_settings: state.settings,
+      bookmark_rules_aliases: state.aliases,
+      bookmark_rules_categories: state.categories,
+      bookmark_rules_tags: state.tags,
+    });
+    renderExportJson();
+    return true;
+  } catch (err) {
+    showNotice(
+      'Gagal menyimpan perubahan ke penyimpanan lokal: ' + (err?.message || 'kuota penuh atau izin tertunda.'),
+      true
+    );
+    return false;
+  } finally {
+    isSavingConfig = false;
+  }
+}
+
+// Membaca metadata terbaru sebelum menyimpan 1 bookmark agar tidak menimpa perubahan paralel dari background.js/popup.js
+async function persistBookmarkMetadataEntry(bookmarkId, tags, category) {
+  isSavingConfig = true;
+  try {
+    const stored = await chrome.storage.local.get(['bookmark_rules_metadata', 'bookmark_rules_tags']);
+    const latestMeta =
+      stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object'
+        ? { ...stored.bookmark_rules_metadata }
+        : {};
+    latestMeta[String(bookmarkId)] = { tags, category };
+    const mergedKnownTags = Array.from(
+      new Set([...(Array.isArray(stored.bookmark_rules_tags) ? stored.bookmark_rules_tags : []), ...state.tags, ...tags])
+    );
+    state.metadata = latestMeta;
+    state.tags = mergedKnownTags;
+    await chrome.storage.local.set({
+      bookmark_rules_metadata: latestMeta,
+      bookmark_rules_tags: mergedKnownTags,
+    });
+    renderExportJson();
+    return true;
+  } catch (err) {
+    showNotice('Gagal menyimpan label bookmark: ' + (err?.message || 'kesalahan penyimpanan lokal.'), true);
+    return false;
+  } finally {
+    isSavingConfig = false;
+  }
 }
 
 async function loadBookmarksFromBrowser() {
-  const tree = await chrome.bookmarks.getTree();
+  const [tree, metaStore] = await Promise.all([
+    chrome.bookmarks.getTree(),
+    chrome.storage.local.get(['bookmark_rules_metadata']),
+  ]);
+  if (metaStore.bookmark_rules_metadata && typeof metaStore.bookmark_rules_metadata === 'object') {
+    state.metadata = metaStore.bookmark_rules_metadata;
+  }
+
   const bookmarks = [];
   const folders = [];
   const folderMap = new Map();
 
   function walk(nodes, parentPath) {
     for (const node of nodes) {
+      if (!node || typeof node !== 'object') continue;
       if (node.url) {
+        if (node.unmodifiable) continue;
         const meta = state.metadata[node.id] || { tags: [], category: '' };
         bookmarks.push({
           id: node.id,
@@ -1062,7 +1123,7 @@ async function loadBookmarksFromBrowser() {
           ? (parentPath ? parentPath + ' / ' + node.title : node.title)
           : parentPath;
         folderMap.set(node.id, nextPath || 'Bookmarks');
-        if (node.title) {
+        if (node.title && !node.unmodifiable) {
           folders.push({
             id: node.id,
             parentId: node.parentId || null,
@@ -1084,38 +1145,97 @@ async function loadBookmarksFromBrowser() {
 }
 
 async function loadInitialData() {
-  const stored = await chrome.storage.local.get(STORAGE_KEYS);
+  try {
+    const stored = await chrome.storage.local.get(STORAGE_KEYS);
 
-  if (!Array.isArray(stored.bookmark_rules_list)) {
-    try {
-      const defaults = DEFAULT_EXTENSION_CONFIG || {};
-      state.rules = Array.isArray(defaults.rules) ? defaults.rules : [];
-      state.aliases = Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [];
-      if (Array.isArray(defaults.categories)) state.categories = defaults.categories;
-      if (Array.isArray(defaults.tags)) state.tags = defaults.tags;
-      if (defaults.settings) state.settings = { ...state.settings, ...defaults.settings };
-      await persistAll();
-    } catch {
-      state.rules = [];
+    if (!Array.isArray(stored.bookmark_rules_list)) {
+      try {
+        const defaults = DEFAULT_EXTENSION_CONFIG || {};
+        state.rules = Array.isArray(defaults.rules) ? defaults.rules : [];
+        state.aliases = Array.isArray(defaults.domainAliases) ? defaults.domainAliases : [];
+        if (Array.isArray(defaults.categories)) state.categories = defaults.categories;
+        if (Array.isArray(defaults.tags)) state.tags = defaults.tags;
+        if (defaults.settings) state.settings = { ...state.settings, ...defaults.settings };
+        await persistAll();
+      } catch {
+        state.rules = [];
+      }
+    } else {
+      state.rules = stored.bookmark_rules_list;
+      if (stored.bookmark_rules_settings) state.settings = { ...state.settings, ...stored.bookmark_rules_settings };
+      if (Array.isArray(stored.bookmark_rules_aliases)) state.aliases = stored.bookmark_rules_aliases;
+      if (Array.isArray(stored.bookmark_rules_categories)) state.categories = stored.bookmark_rules_categories;
+      if (Array.isArray(stored.bookmark_rules_tags)) state.tags = stored.bookmark_rules_tags;
+      if (stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object') {
+        state.metadata = stored.bookmark_rules_metadata;
+      }
     }
-  } else {
-    state.rules = stored.bookmark_rules_list;
-    if (stored.bookmark_rules_settings) state.settings = { ...state.settings, ...stored.bookmark_rules_settings };
-    if (Array.isArray(stored.bookmark_rules_aliases)) state.aliases = stored.bookmark_rules_aliases;
-    if (Array.isArray(stored.bookmark_rules_categories)) state.categories = stored.bookmark_rules_categories;
-    if (Array.isArray(stored.bookmark_rules_tags)) state.tags = stored.bookmark_rules_tags;
-    if (stored.bookmark_rules_metadata && typeof stored.bookmark_rules_metadata === 'object') {
-      state.metadata = stored.bookmark_rules_metadata;
+
+    await loadBookmarksFromBrowser();
+    renderAll();
+
+    const hashTab = window.location.hash.replace('#', '');
+    if (hashTab && el.panels[hashTab]) {
+      switchTab(hashTab);
     }
+  } catch (err) {
+    showNotice('Gagal memuat data awal ekstensi: ' + (err?.message || 'coba muat ulang halaman.'), true);
   }
+}
 
-  await loadBookmarksFromBrowser();
-  renderAll();
+// Sinkronisasi langsung bila popup atau service worker mengubah pengaturan/metadata saat tab Opsi terbuka
+if (chrome.storage?.onChanged && typeof chrome.storage.onChanged.addListener === 'function') {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local' || isSavingConfig) return;
+    let shouldReloadBookmarks = false;
+    let shouldRenderRules = false;
+    let shouldRenderMeta = false;
+    let shouldRenderDups = false;
 
-  const hashTab = window.location.hash.replace('#', '');
-  if (hashTab && el.panels[hashTab]) {
-    switchTab(hashTab);
-  }
+    if (changes.bookmark_rules_list && Array.isArray(changes.bookmark_rules_list.newValue)) {
+      state.rules = changes.bookmark_rules_list.newValue;
+      shouldRenderRules = true;
+    }
+    if (changes.bookmark_rules_settings && changes.bookmark_rules_settings.newValue) {
+      state.settings = { ...state.settings, ...changes.bookmark_rules_settings.newValue };
+      el.autoSortToggle.checked = Boolean(state.settings.autoSortOnCreate);
+      shouldRenderDups = true;
+    }
+    if (changes.bookmark_rules_aliases && Array.isArray(changes.bookmark_rules_aliases.newValue)) {
+      state.aliases = changes.bookmark_rules_aliases.newValue;
+      shouldRenderDups = true;
+    }
+    if (changes.bookmark_rules_categories && Array.isArray(changes.bookmark_rules_categories.newValue)) {
+      state.categories = changes.bookmark_rules_categories.newValue;
+      shouldRenderMeta = true;
+    }
+    if (changes.bookmark_rules_tags && Array.isArray(changes.bookmark_rules_tags.newValue)) {
+      state.tags = changes.bookmark_rules_tags.newValue;
+      shouldRenderMeta = true;
+    }
+    if (changes.bookmark_rules_metadata && changes.bookmark_rules_metadata.newValue) {
+      state.metadata = changes.bookmark_rules_metadata.newValue;
+      shouldReloadBookmarks = true;
+    }
+
+    if (shouldRenderMeta) renderCategorySelects();
+    if (shouldRenderRules) renderRules();
+    if (shouldReloadBookmarks) {
+      loadBookmarksFromBrowser()
+        .then(() => {
+          renderBookmarks();
+          renderAnalyzer();
+          renderDuplicates();
+        })
+        .catch(() => {});
+    } else if (shouldRenderDups) {
+      renderAliases();
+      renderDuplicates();
+    }
+    if (shouldRenderRules || shouldRenderMeta || shouldRenderDups) {
+      renderExportJson();
+    }
+  });
 }
 
 function switchTab(tabName) {
@@ -1595,17 +1715,21 @@ function renderBookmarks() {
     saveMetaBtn.className = 'btn btn-secondary btn-sm';
     saveMetaBtn.textContent = 'Simpan Label';
     saveMetaBtn.addEventListener('click', async () => {
-      const nextTags = parseCsvTags(tagsInput.value);
-      const nextCat = catSelect.value;
-      bm.tags = nextTags;
-      bm.category = nextCat;
-      state.metadata[bm.id] = { tags: nextTags, category: nextCat };
-      for (const t of nextTags) {
-        if (!state.tags.includes(t)) state.tags.push(t);
+      saveMetaBtn.disabled = true;
+      try {
+        const nextTags = parseCsvTags(tagsInput.value);
+        const nextCat = catSelect.value;
+        bm.tags = nextTags;
+        bm.category = nextCat;
+        const ok = await persistBookmarkMetadataEntry(bm.id, nextTags, nextCat);
+        if (ok) {
+          renderCategorySelects();
+          renderAnalyzer();
+          showNotice('Tag & kategori untuk "' + bm.title + '" tersimpan lokal.');
+        }
+      } finally {
+        saveMetaBtn.disabled = false;
       }
-      await persistAll();
-      renderCategorySelects();
-      showNotice('Tag & kategori untuk "' + bm.title + '" tersimpan lokal.');
     });
 
     controls.append(catSelect, tagsInput, saveMetaBtn);
@@ -1858,13 +1982,23 @@ function renderAnalyzer() {
     promoteBtn.className = 'btn btn-primary btn-sm';
     promoteBtn.textContent = 'Jadikan Aturan Resmi';
     promoteBtn.addEventListener('click', async () => {
-      const maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
-      const nextRule = buildRuleFromProposal(proposal, maxPrio + 1);
-      state.rules.push(nextRule);
-      await persistAll();
-      renderRules();
-      renderAnalyzer();
-      showNotice('Usulan "' + nextRule.name + '" berhasil dijadikan aturan resmi menuju "' + nextRule.targetFolderPath + '".');
+      if (isBusyOperation) return;
+      isBusyOperation = true;
+      promoteBtn.disabled = true;
+      try {
+        const maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+        const nextRule = buildRuleFromProposal(proposal, maxPrio + 1);
+        state.rules.push(nextRule);
+        const ok = await persistAll();
+        if (ok) {
+          renderRules();
+          renderAnalyzer();
+          showNotice('Usulan "' + nextRule.name + '" berhasil dijadikan aturan resmi menuju "' + nextRule.targetFolderPath + '".');
+        }
+      } finally {
+        isBusyOperation = false;
+        promoteBtn.disabled = false;
+      }
     });
 
     head.append(info, promoteBtn);
@@ -1979,7 +2113,7 @@ function renderDuplicates() {
   el.duplicatesRangeText.textContent =
     'Menampilkan ' + page.startIndex + '–' + page.endIndex + ' dari ' + page.totalItems + ' grup duplikat';
 
-  for (const group of page.items) {
+  page.items.forEach((group, groupIdx) => {
     const wrap = document.createElement('div');
     wrap.className = 'dup-group';
 
@@ -2006,30 +2140,43 @@ function renderDuplicates() {
     cleanBtn.className = 'btn btn-primary btn-sm';
     cleanBtn.textContent = 'Hapus ' + (group.items.length - 1) + ' Duplikat';
     cleanBtn.addEventListener('click', async () => {
-      const toRemove = group.items.filter((i) => i.id !== keepId);
-      for (const item of toRemove) {
-        try {
-          await chrome.bookmarks.remove(item.id);
-        } catch {
-          // ignore if already removed
+      if (isBusyOperation) return;
+      isBusyOperation = true;
+      cleanBtn.disabled = true;
+      try {
+        const toRemove = group.items.filter((i) => i.id !== keepId);
+        let removedCount = 0;
+        for (const item of toRemove) {
+          try {
+            await chrome.bookmarks.remove(item.id);
+            removedCount++;
+          } catch {
+            // ignore if already removed or locked
+          }
         }
+        await loadBookmarksFromBrowser();
+        renderBookmarks();
+        renderAnalyzer();
+        renderDuplicates();
+        showNotice('Menghapus ' + removedCount + ' bookmark duplikat.');
+      } catch {
+        showNotice('Gagal menyegarkan daftar setelah menghapus duplikat.', true);
+      } finally {
+        isBusyOperation = false;
+        cleanBtn.disabled = false;
       }
-      await loadBookmarksFromBrowser();
-      renderBookmarks();
-      renderAnalyzer();
-      renderDuplicates();
-      showNotice('Menghapus ' + toRemove.length + ' bookmark duplikat.');
     });
 
     head.append(meta, cleanBtn);
     wrap.appendChild(head);
 
+    const radioGroupName = 'dup-' + group.reason + '-' + groupIdx;
     for (const item of group.items) {
       const label = document.createElement('label');
       label.className = 'dup-option';
       const radio = document.createElement('input');
       radio.type = 'radio';
-      radio.name = 'dup-' + group.key;
+      radio.name = radioGroupName;
       radio.checked = item.id === keepId;
       radio.addEventListener('change', () => {
         keepId = item.id;
@@ -2050,7 +2197,7 @@ function renderDuplicates() {
     }
 
     el.duplicatesList.appendChild(wrap);
-  }
+  });
 
   renderPaginationNav(el.duplicatesPagination, page, 'grup duplikat', (nextPage) => {
     state.dupPage = nextPage;
@@ -2084,19 +2231,6 @@ function renderAll() {
   renderExportJson();
 }
 
-async function ensureFolderPath(folderPath) {
-  const tree = await chrome.bookmarks.getTree();
-  const rootChildren = tree[0]?.children || [];
-  let parentId = (rootChildren.find((n) => n.id === '1') || rootChildren[0])?.id || '1';
-  const parts = String(folderPath).split('/').map((s) => s.trim()).filter(Boolean);
-  for (const part of parts) {
-    const children = await chrome.bookmarks.getChildren(parentId);
-    const found = children.find((c) => !c.url && c.title.toLowerCase() === part.toLowerCase());
-    parentId = found ? found.id : (await chrome.bookmarks.create({ parentId, title: part })).id;
-  }
-  return parentId;
-}
-
 function renderModalMovesPage() {
   el.modalMoveList.replaceChildren();
   if (state.pendingMoves.length === 0) {
@@ -2114,7 +2248,7 @@ function renderModalMovesPage() {
   el.modalSummary.textContent =
     selectedCount + ' dari ' + state.pendingMoves.length +
     ' bookmark dipilih untuk dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
-  el.confirmSortBtn.disabled = selectedCount === 0;
+  el.confirmSortBtn.disabled = isBusyOperation || selectedCount === 0;
 
   const page = paginateList(state.pendingMoves, state.modalMovePage, state.modalMovePageSize);
   state.modalMovePage = page.currentPage;
@@ -2131,7 +2265,7 @@ function renderModalMovesPage() {
       el.modalSummary.textContent =
         nextSelected + ' dari ' + state.pendingMoves.length +
         ' bookmark dipilih untuk dipindahkan. Hilangkan centang jika ingin melewati item tertentu.';
-      el.confirmSortBtn.disabled = nextSelected === 0;
+      el.confirmSortBtn.disabled = isBusyOperation || nextSelected === 0;
     });
     const info = document.createElement('div');
     const title = document.createElement('p');
@@ -2153,20 +2287,30 @@ function renderModalMovesPage() {
 }
 
 async function openSortPreviewModal() {
-  await loadBookmarksFromBrowser();
-  state.pendingMoves = [];
-  state.modalMovePage = 1;
+  if (isBusyOperation) return;
+  isBusyOperation = true;
+  el.runPreviewBtn.disabled = true;
+  try {
+    await loadBookmarksFromBrowser();
+    state.pendingMoves = [];
+    state.modalMovePage = 1;
 
-  for (const bm of state.bookmarks) {
-    const matched = matchRule(bm, state.rules);
-    if (!matched || !matched.targetFolderPath) continue;
-    const normalizedTarget = normalizeFolderPath(matched.targetFolderPath);
-    if (bm.folderPath.toLowerCase().endsWith(normalizedTarget.toLowerCase())) continue;
-    state.pendingMoves.push({ bm, rule: matched, targetPath: normalizedTarget, selected: true });
+    for (const bm of state.bookmarks) {
+      const matched = matchRule(bm, state.rules);
+      if (!matched || !matched.targetFolderPath) continue;
+      const normalizedTarget = normalizeFolderPath(matched.targetFolderPath);
+      if (!normalizedTarget || isAlreadyInTargetFolder(bm.folderPath, normalizedTarget)) continue;
+      state.pendingMoves.push({ bm, rule: matched, targetPath: normalizedTarget, selected: true });
+    }
+
+    renderModalMovesPage();
+    el.previewModal.hidden = false;
+  } catch {
+    showNotice('Gagal membaca daftar bookmark untuk pratinjau sortir.', true);
+  } finally {
+    isBusyOperation = false;
+    el.runPreviewBtn.disabled = false;
   }
-
-  renderModalMovesPage();
-  el.previewModal.hidden = false;
 }
 
 // Event bindings
@@ -2329,24 +2473,43 @@ el.analyzerPageSizeSelect.addEventListener('change', () => {
 
 el.openAnalyzerFromCalloutBtn.addEventListener('click', () => switchTab('analyzer'));
 el.promoteAllAnalyzerBtn.addEventListener('click', async () => {
-  if (!state.cleanProposals.length) return;
-  let maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
-  const count = state.cleanProposals.length;
-  for (const prop of state.cleanProposals) {
-    maxPrio++;
-    state.rules.push(buildRuleFromProposal(prop, maxPrio));
+  if (isBusyOperation || !state.cleanProposals.length) return;
+  isBusyOperation = true;
+  el.promoteAllAnalyzerBtn.disabled = true;
+  try {
+    let maxPrio = state.rules.reduce((m, r) => Math.max(m, r.priority || 0), 0);
+    const count = state.cleanProposals.length;
+    for (const prop of state.cleanProposals) {
+      maxPrio++;
+      state.rules.push(buildRuleFromProposal(prop, maxPrio));
+    }
+    const ok = await persistAll();
+    if (ok) {
+      renderRules();
+      renderAnalyzer();
+      showNotice(count + ' usulan aturan bebas konflik berhasil diresmikan.');
+    }
+  } finally {
+    isBusyOperation = false;
+    el.promoteAllAnalyzerBtn.disabled = false;
   }
-  await persistAll();
-  renderRules();
-  renderAnalyzer();
-  showNotice(count + ' usulan aturan bebas konflik berhasil diresmikan.');
 });
 el.rescanAnalyzerBtn.addEventListener('click', async () => {
-  state.analyzerOverrides = {};
-  state.analyzerPage = 1;
-  await loadBookmarksFromBrowser();
-  renderAnalyzer();
-  showNotice('Struktur folder alami dipindai ulang berdasarkan bookmark browser terbaru.');
+  if (isBusyOperation) return;
+  isBusyOperation = true;
+  el.rescanAnalyzerBtn.disabled = true;
+  try {
+    state.analyzerOverrides = {};
+    state.analyzerPage = 1;
+    await loadBookmarksFromBrowser();
+    renderAnalyzer();
+    showNotice('Struktur folder alami dipindai ulang berdasarkan bookmark browser terbaru.');
+  } catch {
+    showNotice('Gagal memindai ulang struktur folder alami.', true);
+  } finally {
+    isBusyOperation = false;
+    el.rescanAnalyzerBtn.disabled = false;
+  }
 });
 
 for (const btn of el.dupFilterButtons) {
@@ -2364,10 +2527,20 @@ el.dupPageSizeSelect.addEventListener('change', () => {
 });
 
 el.rescanDuplicatesBtn.addEventListener('click', async () => {
-  await loadBookmarksFromBrowser();
-  state.dupPage = 1;
-  renderDuplicates();
-  showNotice('Pemindaian duplikat selesai.');
+  if (isBusyOperation) return;
+  isBusyOperation = true;
+  el.rescanDuplicatesBtn.disabled = true;
+  try {
+    await loadBookmarksFromBrowser();
+    state.dupPage = 1;
+    renderDuplicates();
+    showNotice('Pemindaian duplikat selesai.');
+  } catch {
+    showNotice('Gagal memindai ulang bookmark duplikat.', true);
+  } finally {
+    isBusyOperation = false;
+    el.rescanDuplicatesBtn.disabled = false;
+  }
 });
 
 el.stripTrackingToggle.addEventListener('change', async () => {
@@ -2404,98 +2577,133 @@ el.downloadJsonBtn.addEventListener('click', () => {
   a.href = url;
   a.download = 'bookmark-rules-aturan-' + new Date().toISOString().slice(0, 10) + '.json';
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
 el.importFileInput.addEventListener('change', () => {
   const file = el.importFileInput.files?.[0];
   if (!file) return;
+  if (file.size > 5 * 1024 * 1024) {
+    el.importError.textContent = 'Ukuran berkas melebihi batas aman 5 MB.';
+    el.importError.hidden = false;
+    el.importFileInput.value = '';
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
     el.importJsonArea.value = typeof reader.result === 'string' ? reader.result : '';
     el.importError.hidden = true;
+    el.importFileInput.value = '';
+  };
+  reader.onerror = () => {
+    el.importError.textContent = 'Gagal membaca berkas JSON dari perangkat.';
+    el.importError.hidden = false;
+    el.importFileInput.value = '';
   };
   reader.readAsText(file);
 });
 
-function hasUnsafeKeys(obj) {
-  if (!obj || typeof obj !== 'object') return false;
-  if (Array.isArray(obj)) return obj.some(hasUnsafeKeys);
-  for (const key of Object.keys(obj)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') return true;
-    if (hasUnsafeKeys(obj[key])) return true;
-  }
-  return false;
-}
-
 el.applyImportBtn.addEventListener('click', async () => {
+  if (isBusyOperation) return;
   el.importError.hidden = true;
+  const sanitized = sanitizeImportedPayload(el.importJsonArea.value);
+  if (!sanitized.ok || !sanitized.payload) {
+    el.importError.textContent = sanitized.error || 'Gagal memvalidasi berkas JSON.';
+    el.importError.hidden = false;
+    return;
+  }
+
+  isBusyOperation = true;
+  el.applyImportBtn.disabled = true;
   try {
-    const parsed = JSON.parse(el.importJsonArea.value.trim());
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasUnsafeKeys(parsed)) {
-      throw new Error('Berkas JSON tidak valid atau mengandung kunci tidak aman.');
-    }
-    const validApps = new Set(['bookmark-rules-extension', 'marka-bookmark-extension']);
-    if (!validApps.has(parsed.app) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.rules)) {
-      throw new Error('Format bukan berkas ekspor Bookmark Rules v1.');
-    }
+    const parsed = sanitized.payload;
     const mode = el.importModeSelect.value;
     if (mode === 'replace') {
       state.rules = parsed.rules;
-      if (Array.isArray(parsed.domainAliases)) state.aliases = parsed.domainAliases;
-      if (Array.isArray(parsed.categories) && parsed.categories.length) state.categories = parsed.categories;
-      if (Array.isArray(parsed.tags) && parsed.tags.length) state.tags = parsed.tags;
-      if (parsed.settings) state.settings = { ...state.settings, ...parsed.settings };
+      if (parsed.domainAliases.length > 0) state.aliases = parsed.domainAliases;
+      if (parsed.categories.length > 0) state.categories = parsed.categories;
+      if (parsed.tags.length > 0) state.tags = parsed.tags;
+      state.settings = { ...state.settings, ...parsed.settings };
     } else {
       const ids = new Set(state.rules.map((r) => r.id));
       for (const r of parsed.rules) {
         if (!ids.has(r.id)) state.rules.push({ ...r, priority: state.rules.length + 1 });
       }
-      if (Array.isArray(parsed.domainAliases)) {
+      if (parsed.domainAliases.length > 0) {
         const keys = new Set(state.aliases.map((a) => a.fromDomain + '->' + a.toDomain));
         for (const a of parsed.domainAliases) {
           if (!keys.has(a.fromDomain + '->' + a.toDomain)) state.aliases.push(a);
         }
       }
-      if (Array.isArray(parsed.categories)) {
+      if (parsed.categories.length > 0) {
         state.categories = Array.from(new Set([...state.categories, ...parsed.categories]));
       }
-      if (Array.isArray(parsed.tags)) {
+      if (parsed.tags.length > 0) {
         state.tags = Array.from(new Set([...state.tags, ...parsed.tags]));
       }
     }
-    await persistAll();
-    renderAll();
-    showNotice('Berhasil mengimpor ' + parsed.rules.length + ' aturan (' + mode + ').');
-  } catch (err) {
-    el.importError.textContent = err instanceof Error ? err.message : 'Gagal membaca JSON.';
-    el.importError.hidden = false;
+    const ok = await persistAll();
+    if (ok) {
+      renderAll();
+      const droppedNote = parsed.droppedRules > 0 ? ' (' + parsed.droppedRules + ' entri rusak dilewati)' : '';
+      showNotice('Berhasil mengimpor ' + parsed.rules.length + ' aturan (' + mode + ')' + droppedNote + '.');
+    }
+  } finally {
+    isBusyOperation = false;
+    el.applyImportBtn.disabled = false;
   }
 });
 
 el.runPreviewBtn.addEventListener('click', openSortPreviewModal);
-el.closeModalBtn.addEventListener('click', () => { el.previewModal.hidden = true; });
-el.cancelModalBtn.addEventListener('click', () => { el.previewModal.hidden = true; });
+el.closeModalBtn.addEventListener('click', () => {
+  if (!isBusyOperation) el.previewModal.hidden = true;
+});
+el.cancelModalBtn.addEventListener('click', () => {
+  if (!isBusyOperation) el.previewModal.hidden = true;
+});
 el.confirmSortBtn.addEventListener('click', async () => {
-  let moved = 0;
-  for (const move of state.pendingMoves) {
-    if (!move.selected) continue;
-    try {
-      const targetId = await ensureFolderPath(move.targetPath);
-      if (move.bm.parentId !== targetId) {
-        await chrome.bookmarks.move(move.bm.id, { parentId: targetId });
-        moved++;
-      }
-    } catch {
-      // skip locked nodes safely
+  if (isBusyOperation) return;
+  const selectedMoves = state.pendingMoves
+    .filter((m) => m.selected)
+    .map((m) => ({
+      bookmarkId: m.bm.id,
+      targetFolderPath: m.targetPath,
+      assignTags: Array.isArray(m.rule.assignTags) ? m.rule.assignTags : [],
+      assignCategory: m.rule.assignCategory || '',
+    }));
+  if (selectedMoves.length === 0) return;
+
+  isBusyOperation = true;
+  el.confirmSortBtn.disabled = true;
+  el.cancelModalBtn.disabled = true;
+  el.closeModalBtn.disabled = true;
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'APPLY_SORT_MOVES',
+      payload: { moves: selectedMoves },
+    });
+    if (!res || !res.ok) {
+      showNotice(res?.error || 'Gagal menerapkan sortir bookmark melalui service worker.', true);
+      return;
     }
+    el.previewModal.hidden = true;
+    await loadBookmarksFromBrowser();
+    renderBookmarks();
+    renderAnalyzer();
+    renderDuplicates();
+    showNotice(
+      res.failed > 0
+        ? res.moved + ' bookmark dipindahkan (' + res.failed + ' dilewati karena terkunci/dihapus).'
+        : res.moved + ' bookmark berhasil dipindahkan sesuai aturan.'
+    );
+  } catch {
+    showNotice('Gagal berkomunikasi dengan service worker saat menyortir bookmark.', true);
+  } finally {
+    isBusyOperation = false;
+    el.cancelModalBtn.disabled = false;
+    el.closeModalBtn.disabled = false;
+    el.confirmSortBtn.disabled = false;
   }
-  el.previewModal.hidden = true;
-  await loadBookmarksFromBrowser();
-  renderBookmarks();
-  renderAnalyzer();
-  renderDuplicates();
-  showNotice(moved + ' bookmark berhasil dipindahkan sesuai aturan.');
 });
 
 loadInitialData();
